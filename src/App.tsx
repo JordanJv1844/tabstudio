@@ -9,6 +9,7 @@ import {
   AlertCircle,
   CheckCircle2,
   X,
+  Cloud,
 } from 'lucide-react';
 import type {
   AppView,
@@ -38,6 +39,14 @@ import {
 import { InteractiveFretboard } from './components/InteractiveFretboard';
 import { TabScanner } from './components/TabScanner';
 import { LibraryPanel } from './components/LibraryPanel';
+import {
+  GitHubSyncModal,
+  type SyncStatusState,
+} from './components/GitHubSyncModal';
+import {
+  loadSyncConfig,
+  type GitHubSyncConfig,
+} from './storage/githubGistSync';
 
 const MAX_HISTORY = 40;
 
@@ -79,6 +88,17 @@ export function App() {
   const [storageBackend, setStorageBackend] = useState<'indexeddb' | 'localstorage' | 'memory'>('indexeddb');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [pastedImageFile, setPastedImageFile] = useState<File | null>(null);
+
+  // Sincronización privada opcional con GitHub Gists (offline-first)
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncConfig, setSyncConfig] = useState<GitHubSyncConfig>(() => loadSyncConfig());
+  const [syncStatus, setSyncStatus] = useState<SyncStatusState>(() => {
+    const cfg = loadSyncConfig();
+    if (cfg.token && cfg.gistId && cfg.lastSyncedAt) {
+      return { kind: 'synced', lastSyncedAt: cfg.lastSyncedAt, errorMessage: null };
+    }
+    return { kind: 'unconfigured', lastSyncedAt: null, errorMessage: null };
+  });
 
   // Selección y edición
   const [selectedNoteRef, setSelectedNoteRef] = useState<SelectedNoteRef | null>(null);
@@ -538,6 +558,16 @@ export function App() {
     });
   };
 
+  const handleApplyDownloadedTabs = (nextTabs: TabDocument[]) => {
+    if (nextTabs.length === 0) return;
+    setTabs(nextTabs);
+    void saveAllTabs(nextTabs);
+    if (!nextTabs.some((t) => t.id === activeTabId)) {
+      setActiveTabId(nextTabs[0].id);
+      setSelectedNoteRef(null);
+    }
+  };
+
   const handleExportCurrent = () => {
     if (!activeTab) return;
     const blob = new Blob([serializeTabsToJson([activeTab], 'single')], {
@@ -599,6 +629,23 @@ export function App() {
         </nav>
 
         <div className="header-actions">
+          <button
+            type="button"
+            className="btn btn-sm sync-header-btn"
+            onClick={() => setSyncModalOpen(true)}
+            title={
+              syncStatus.kind === 'synced' && syncStatus.lastSyncedAt
+                ? `Sincronizado con GitHub (${new Date(syncStatus.lastSyncedAt).toLocaleString()})`
+                : syncStatus.kind === 'error'
+                  ? `Error de sincronización: ${syncStatus.errorMessage ?? ''}`
+                  : 'Sincronizar biblioteca con GitHub Gists'
+            }
+          >
+            <Cloud size={14} />
+            <span>Sincronizar</span>
+            <span className={`sync-dot ${syncStatus.kind}`} aria-hidden="true" />
+          </button>
+
           {view === 'editor' && (
             <button
               type="button"
@@ -607,7 +654,7 @@ export function App() {
               title="Vista de atril digital"
             >
               <BookOpen size={14} />
-              Atrilllllll
+              Atril
             </button>
           )}
           <button
@@ -734,9 +781,22 @@ export function App() {
             onCreateBlankTab={handleCreateBlankTab}
             onDeleteTab={handleDeleteTab}
             onImportTabs={handleImportTabs}
+            onOpenGitHubSync={() => setSyncModalOpen(true)}
           />
         )}
       </main>
+
+      {syncModalOpen && (
+        <GitHubSyncModal
+          config={syncConfig}
+          status={syncStatus}
+          tabs={tabs}
+          onConfigChange={setSyncConfig}
+          onStatusChange={setSyncStatus}
+          onApplyDownloadedTabs={handleApplyDownloadedTabs}
+          onClose={() => setSyncModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

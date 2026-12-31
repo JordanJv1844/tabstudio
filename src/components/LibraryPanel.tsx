@@ -8,6 +8,7 @@ import {
   FileJson,
   CheckCircle2,
   AlertCircle,
+  Cloud,
 } from 'lucide-react';
 import type { TabDocument } from '../types/tab';
 import {
@@ -23,6 +24,7 @@ interface LibraryPanelProps {
   onCreateBlankTab: () => void;
   onDeleteTab: (id: string) => void;
   onImportTabs: (incoming: TabDocument[], mode: 'merge' | 'replace') => void;
+  onOpenGitHubSync?: () => void;
 }
 
 function triggerDownload(filename: string, content: string): void {
@@ -45,6 +47,7 @@ export function LibraryPanel({
   onCreateBlankTab,
   onDeleteTab,
   onImportTabs,
+  onOpenGitHubSync,
 }: LibraryPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
@@ -118,6 +121,13 @@ export function LibraryPanel({
             <Plus size={15} />
             Nueva tablatura
           </button>
+
+          {onOpenGitHubSync && (
+            <button type="button" className="btn" onClick={onOpenGitHubSync}>
+              <Cloud size={15} />
+              Sincronizar (GitHub)
+            </button>
+          )}
 
           <button type="button" className="btn" onClick={handleExportLibrary}>
             <Download size={15} />
