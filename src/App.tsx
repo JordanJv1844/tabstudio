@@ -6,15 +6,15 @@ import {
   Sun,
   Moon,
   BookOpen,
-  Download,
   AlertCircle,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
 import type {
   AppView,
   GuitarStringNumber,
   LayoutMode,
   TabDocument,
-  TabMeasure,
   TabNote,
   ThemeMode,
 } from './types/tab';
@@ -30,7 +30,11 @@ import {
   saveTab,
 } from './storage/tabStorage';
 import { TransportBar } from './components/TransportBar';
-import { TabEditor, type SelectedNoteRef } from './components/TabEditor';
+import {
+  TabEditor,
+  type LoopSlotRange,
+  type SelectedNoteRef,
+} from './components/TabEditor';
 import { InteractiveFretboard } from './components/InteractiveFretboard';
 import { TabScanner } from './components/TabScanner';
 import { LibraryPanel } from './components/LibraryPanel';
@@ -73,26 +77,26 @@ export function App() {
   const [tabs, setTabs] = useState<TabDocument[]>(() => createInitialSampleTabs());
   const [activeTabId, setActiveTabId] = useState<string>(() => createInitialSampleTabs()[0].id);
   const [storageBackend, setStorageBackend] = useState<'indexeddb' | 'localstorage' | 'memory'>('indexeddb');
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [pastedImageFile, setPastedImageFile] = useState<File | null>(null);
 
   // Selección y edición
   const [selectedNoteRef, setSelectedNoteRef] = useState<SelectedNoteRef | null>(null);
   const [undoStack, setUndoStack] = useState<TabDocument[]>([]);
   const [redoStack, setRedoStack] = useState<TabDocument[]>([]);
 
-  // Reproductor y Loop A-B
+  // Reproductor y Loop A-B por rango continuo de slots
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedPercent, setSpeedPercent] = useState(100);
   const [loopEnabled, setLoopEnabled] = useState(true);
-  const [loopStartMeasure, setLoopStartMeasure] = useState(0);
-  const [loopEndMeasure, setLoopEndMeasure] = useState(3);
-  const [playingPosition, setPlayingPosition] = useState<{ measureIndex: number; beat: number } | null>(null);
+  const [loopRange, setLoopRange] = useState<LoopSlotRange>({ startSlot: 0, endSlot: 11 });
+  const [playingSlot, setPlayingSlot] = useState<number | null>(null);
   const [volume, setVolume] = useState(() => audioEngine.getVolume());
   const [timbre, setTimbre] = useState<GuitarTimbre>(() => audioEngine.getTimbre());
 
   const capabilities = useMemo(() => detectBrowserCapabilities(), []);
   const lastDigitPressRef = useRef<{ digit: number; time: number } | null>(null);
 
-  // Sincronizar tema en <html data-theme="...">
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     try {
@@ -102,7 +106,6 @@ export function App() {
     }
   }, [theme]);
 
-  // Cargar biblioteca desde IndexedDB (con fallback)
   useEffect(() => {
     let active = true;
     void loadAllTabs().then(({ tabs: loaded, backend }) => {
@@ -111,8 +114,11 @@ export function App() {
       if (loaded.length > 0) {
         setTabs(loaded);
         setActiveTabId(loaded[0].id);
-        setLoopStartMeasure(0);
-        setLoopEndMeasure(Math.max(0, loaded[0].measures.length - 1));
+        const slotsPerMeasure = Math.max(4, loaded[0].metadata.timeSignature.beats * 2);
+        setLoopRange({
+          startSlot: 0,
+          endSlot: Math.max(0, loaded[0].measures.length * slotsPerMeasure - 1),
+        });
       }
     });
     return () => {
@@ -125,13 +131,19 @@ export function App() {
     [tabs, activeTabId],
   );
 
-  // Ajustar límites de loop cuando cambia el número de compases
+  const slotsPerMeasure = activeTab
+    ? Math.max(4, activeTab.metadata.timeSignature.beats * 2)
+    : 6;
+  const totalSlots = activeTab ? activeTab.measures.length * slotsPerMeasure : 0;
+
   useEffect(() => {
-    if (!activeTab) return;
-    const maxIdx = Math.max(0, activeTab.measures.length - 1);
-    setLoopStartMeasure((s) => Math.min(s, maxIdx));
-    setLoopEndMeasure((e) => Math.min(Math.max(e, 0), maxIdx));
-  }, [activeTab?.id, activeTab?.measures.length]);
+    if (totalSlots <= 0) return;
+    const maxSlot = totalSlots - 1;
+    setLoopRange((prev) => ({
+      startSlot: Math.min(prev.startSlot, maxSlot),
+      endSlot: Math.min(Math.max(prev.endSlot, prev.startSlot), maxSlot),
+    }));
+  }, [activeTab?.id, totalSlots]);
 
   const selectedNote: TabNote | null = useMemo(() => {
     if (!activeTab || !selectedNoteRef) return null;
@@ -139,7 +151,6 @@ export function App() {
     return m?.notes.find((n) => n.id === selectedNoteRef.noteId) ?? null;
   }, [activeTab, selectedNoteRef]);
 
-  // Mutación con historial Undo/Redo y guardado automático en IndexedDB
   const commitActiveTab = useCallback(
     (updater: (current: TabDocument) => TabDocument, pushHistory = true) => {
       setTabs((prevTabs) => {
@@ -149,10 +160,11 @@ export function App() {
           setUndoStack((hist) => [...hist.slice(-(MAX_HISTORY - 1)), current]);
           setRedoStack([]);
         }
+        const updated = updater(current);
         const nextDoc = recomputeTabNotes({
-          ...updater(current),
+          ...updated,
           metadata: {
-            ...updater(current).metadata,
+            ...updated.metadata,
             updatedAt: new Date().toISOString(),
           },
         });
@@ -185,57 +197,52 @@ export function App() {
     });
   }, [activeTab]);
 
-  // Motor de reproducción paso a paso (corcheas) con Loop A-B
+  // Motor de reproducción continuo por slot con Loop A-B exacto
   useEffect(() => {
-    if (!isPlaying || !activeTab) {
-      setPlayingPosition(null);
+    if (!isPlaying || !activeTab || totalSlots === 0) {
+      setPlayingSlot(null);
       return;
     }
 
-    const beatsPerMeasure = activeTab.metadata.timeSignature.beats;
     const stepBeats = 0.5;
     const effectiveBpm = Math.max(20, (activeTab.metadata.bpm * speedPercent) / 100);
     const stepMs = (60_000 / effectiveBpm) * stepBeats;
 
-    const startM = loopEnabled ? loopStartMeasure : 0;
-    const endM = loopEnabled
-      ? Math.min(loopEndMeasure, activeTab.measures.length - 1)
-      : activeTab.measures.length - 1;
+    const startSlot = loopEnabled ? loopRange.startSlot : 0;
+    const endSlot = loopEnabled
+      ? Math.min(loopRange.endSlot, totalSlots - 1)
+      : totalSlots - 1;
 
-    let currentM = startM;
-    let currentBeat = 0;
+    let currentSlot = startSlot;
 
     const tick = () => {
-      const measure = activeTab.measures[currentM];
+      const measureIdx = Math.floor(currentSlot / slotsPerMeasure);
+      const beat = (currentSlot % slotsPerMeasure) * 0.5;
+      const measure = activeTab.measures[measureIdx];
+
       if (!measure) {
         setIsPlaying(false);
         return;
       }
 
-      setPlayingPosition({ measureIndex: currentM, beat: currentBeat });
+      setPlayingSlot(currentSlot);
 
-      // Disparar todas las notas que caen en este beat
-      const notesAtBeat = measure.notes.filter(
-        (n) => n.fret !== null && Math.abs(n.beat - currentBeat) < 0.12,
+      const notesAtSlot = measure.notes.filter(
+        (n) => n.fret !== null && Math.abs(n.beat - beat) < 0.12,
       );
-      for (const note of notesAtBeat) {
+      for (const note of notesAtSlot) {
         if (note.fret !== null) {
           const durSec = Math.max(0.45, (60 / effectiveBpm) * note.duration * 1.4);
           audioEngine.playPosition(note.string, note.fret, activeTab.metadata.tuning, durSec);
         }
       }
 
-      // Avanzar cursor
-      currentBeat += stepBeats;
-      if (currentBeat >= beatsPerMeasure - 0.01) {
-        currentBeat = 0;
-        currentM += 1;
-        if (currentM > endM) {
-          if (loopEnabled) {
-            currentM = startM;
-          } else {
-            setIsPlaying(false);
-          }
+      currentSlot += 1;
+      if (currentSlot > endSlot) {
+        if (loopEnabled) {
+          currentSlot = startSlot;
+        } else {
+          setIsPlaying(false);
         }
       }
     };
@@ -248,11 +255,12 @@ export function App() {
     activeTab,
     speedPercent,
     loopEnabled,
-    loopStartMeasure,
-    loopEndMeasure,
+    loopRange.startSlot,
+    loopRange.endSlot,
+    slotsPerMeasure,
+    totalSlots,
   ]);
 
-  // Handlers de edición
   const handleSelectNote = (measureIndex: number, note: TabNote) => {
     setSelectedNoteRef({ measureIndex, noteId: note.id });
     if (note.fret !== null && activeTab) {
@@ -318,20 +326,6 @@ export function App() {
     [commitActiveTab, activeTab],
   );
 
-  const handleUpdateNoteDuration = (measureIndex: number, noteId: string, duration: number) => {
-    commitActiveTab((doc) => ({
-      ...doc,
-      measures: doc.measures.map((m, idx) =>
-        idx === measureIndex
-          ? {
-              ...m,
-              notes: m.notes.map((n) => (n.id === noteId ? { ...n, duration } : n)),
-            }
-          : m,
-      ),
-    }));
-  };
-
   const handleDeleteNote = useCallback(
     (measureIndex: number, noteId: string) => {
       commitActiveTab((doc) => ({
@@ -378,35 +372,6 @@ export function App() {
     );
   };
 
-  const handleDuplicateMeasure = (measureIndex: number) => {
-    commitActiveTab((doc) => {
-      const source = doc.measures[measureIndex];
-      if (!source) return doc;
-      const cloned: TabMeasure = {
-        ...source,
-        id: `m-dup-${Date.now()}`,
-        notes: source.notes.map((n, i) => ({
-          ...n,
-          id: `n-dup-${Date.now()}-${i}`,
-        })),
-      };
-      const next = [...doc.measures];
-      next.splice(measureIndex + 1, 0, cloned);
-      return { ...doc, measures: next };
-    });
-  };
-
-  const handleDeleteMeasure = (measureIndex: number) => {
-    commitActiveTab((doc) => {
-      if (doc.measures.length <= 1) return doc;
-      return {
-        ...doc,
-        measures: doc.measures.filter((_, idx) => idx !== measureIndex),
-      };
-    });
-    setSelectedNoteRef(null);
-  };
-
   const handleAddMeasure = () => {
     commitActiveTab((doc) => ({
       ...doc,
@@ -428,7 +393,29 @@ export function App() {
     }));
   };
 
-  // Atajos de teclado para laptop
+  // Pegar captura globalmente con Ctrl+V (Win+Shift+S) desde cualquier pestaña
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            setIsPlaying(false);
+            setPastedImageFile(file);
+            setView('scanner');
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, []);
+
+  // Atajos de teclado
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -436,11 +423,8 @@ export function App() {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        if (e.shiftKey) {
-          handleRedo();
-        } else {
-          handleUndo();
-        }
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
         return;
       }
 
@@ -469,9 +453,7 @@ export function App() {
         let nextFret = digit;
         if (prev && now - prev.time < 650 && prev.digit >= 1 && prev.digit <= 2) {
           const combined = prev.digit * 10 + digit;
-          if (combined <= 24) {
-            nextFret = combined;
-          }
+          if (combined <= 24) nextFret = combined;
         }
         lastDigitPressRef.current = { digit, time: now };
         handleUpdateNoteFret(selectedNoteRef.measureIndex, selectedNoteRef.noteId, nextFret);
@@ -482,15 +464,15 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [view, selectedNoteRef, handleUndo, handleRedo, handleDeleteNote, handleUpdateNoteFret]);
 
-  // Handlers de Escáner y Biblioteca
-  const handleConfirmScannedTab = (doc: TabDocument) => {
+  const handleExtractedTab = (doc: TabDocument, summary: string) => {
     setTabs((prev) => [doc, ...prev]);
     setActiveTabId(doc.id);
     setUndoStack([]);
     setRedoStack([]);
     setSelectedNoteRef(null);
-    setLoopStartMeasure(0);
-    setLoopEndMeasure(Math.max(0, doc.measures.length - 1));
+    const spm = Math.max(4, doc.metadata.timeSignature.beats * 2);
+    setLoopRange({ startSlot: 0, endSlot: Math.max(0, doc.measures.length * spm - 1) });
+    setStatusBanner(summary);
     void saveTab(doc);
     setView('editor');
   };
@@ -544,9 +526,7 @@ export function App() {
         next = incoming;
       } else {
         const byId = new Map(prev.map((t) => [t.id, t]));
-        for (const item of incoming) {
-          byId.set(item.id, item);
-        }
+        for (const item of incoming) byId.set(item.id, item);
         next = Array.from(byId.values());
       }
       void saveAllTabs(next);
@@ -558,7 +538,7 @@ export function App() {
     });
   };
 
-  const handleQuickExportCurrent = () => {
+  const handleExportCurrent = () => {
     if (!activeTab) return;
     const blob = new Blob([serializeTabsToJson([activeTab], 'single')], {
       type: 'application/json;charset=utf-8',
@@ -582,10 +562,7 @@ export function App() {
           <span className="brand-mark" aria-hidden="true">
             <Guitar size={18} />
           </span>
-          <div>
-            <span className="brand-title">TabStudio</span>
-            <span className="brand-sub">Tablaturas · Escáner · Diapasón</span>
-          </div>
+          <span className="brand-title">TabStudio</span>
         </div>
 
         <nav className="nav-tabs" aria-label="Vistas principales">
@@ -595,7 +572,7 @@ export function App() {
             onClick={() => setView('editor')}
           >
             <Guitar size={15} />
-            Editor
+            Tablatura
           </button>
           <button
             type="button"
@@ -606,7 +583,7 @@ export function App() {
             }}
           >
             <ScanLine size={15} />
-            Escáner
+            Escanear
           </button>
           <button
             type="button"
@@ -623,28 +600,16 @@ export function App() {
 
         <div className="header-actions">
           {view === 'editor' && (
-            <>
-              <button
-                type="button"
-                className={`btn btn-sm ${layoutMode === 'stand' ? 'btn-primary' : ''}`}
-                onClick={() => setLayoutMode((m) => (m === 'auto' ? 'stand' : 'auto'))}
-                title="Alternar vista de atril digital con compases amplios"
-              >
-                <BookOpen size={14} />
-                Atril
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={handleQuickExportCurrent}
-                title="Exportar esta tablatura en JSON"
-              >
-                <Download size={14} />
-                JSON
-              </button>
-            </>
+            <button
+              type="button"
+              className={`btn btn-sm ${layoutMode === 'stand' ? 'btn-primary' : ''}`}
+              onClick={() => setLayoutMode((m) => (m === 'auto' ? 'stand' : 'auto'))}
+              title="Vista de atril digital"
+            >
+              <BookOpen size={14} />
+              Atrilllllll
+            </button>
           )}
-
           <button
             type="button"
             className="btn btn-icon btn-sm"
@@ -661,15 +626,32 @@ export function App() {
         <div className="compat-banner" role="status">
           <AlertCircle size={15} />
           <span>
-            Modo compatibilidad activo:
-            {!capabilities.webAudio ? ' Web Audio no disponible (solo lectura visual).' : ''}
-            {!capabilities.serviceWorker ? ' PWA offline limitado en este navegador.' : ''}
-            {' '}La lectura, edición y respaldo/importación JSON funcionan con normalidad.
+            Modo compatibilidad:
+            {!capabilities.webAudio ? ' sin Web Audio.' : ''}
+            {!capabilities.serviceWorker ? ' PWA offline limitado.' : ''}
+            {' '}Lectura, edición y respaldo JSON disponibles.
           </span>
         </div>
       )}
 
       <main className="app-main">
+        {statusBanner && view === 'editor' && (
+          <div className="status-toast" role="status">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <CheckCircle2 size={16} style={{ color: 'var(--accent-same)' }} />
+              <span>{statusBanner}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setStatusBanner(null)}
+              aria-label="Cerrar aviso"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {view === 'editor' && activeTab && (
           <div className="editor-workspace">
             <TransportBar
@@ -681,13 +663,6 @@ export function App() {
               onSpeedChange={setSpeedPercent}
               loopEnabled={loopEnabled}
               onToggleLoop={() => setLoopEnabled((l) => !l)}
-              loopStartMeasure={loopStartMeasure}
-              loopEndMeasure={loopEndMeasure}
-              totalMeasures={activeTab.measures.length}
-              onLoopRangeChange={(s, e) => {
-                setLoopStartMeasure(s);
-                setLoopEndMeasure(e);
-              }}
               volume={volume}
               onVolumeChange={(v) => {
                 setVolume(v);
@@ -703,25 +678,23 @@ export function App() {
               canRedo={redoStack.length > 0}
               onUndo={handleUndo}
               onRedo={handleRedo}
-              onAddMeasure={handleAddMeasure}
+              onExportJson={handleExportCurrent}
             />
 
             <TabEditor
               tab={activeTab}
               selectedNoteRef={selectedNoteRef}
-              playingPosition={playingPosition}
+              playingSlot={playingSlot}
               loopEnabled={loopEnabled}
-              loopStartMeasure={loopStartMeasure}
-              loopEndMeasure={loopEndMeasure}
+              loopRange={loopRange}
+              onLoopRangeChange={setLoopRange}
               onSelectNote={handleSelectNote}
               onCellClick={handleCellClick}
               onUpdateNoteFret={handleUpdateNoteFret}
-              onUpdateNoteDuration={handleUpdateNoteDuration}
               onDeleteNote={handleDeleteNote}
               onUpdateMeasureChord={handleUpdateMeasureChord}
-              onDuplicateMeasure={handleDuplicateMeasure}
-              onDeleteMeasure={handleDeleteMeasure}
               onUpdateMetadata={handleUpdateMetadata}
+              onAddMeasure={handleAddMeasure}
               onPreviewNote={(note) => {
                 if (note.fret !== null) {
                   audioEngine.playPosition(note.string, note.fret, activeTab.metadata.tuning, 1.3);
@@ -739,7 +712,11 @@ export function App() {
         )}
 
         {view === 'scanner' && (
-          <TabScanner onConfirmScannedTab={handleConfirmScannedTab} />
+          <TabScanner
+            onExtractedTab={handleExtractedTab}
+            incomingPastedFile={pastedImageFile}
+            onConsumeIncomingPastedFile={() => setPastedImageFile(null)}
+          />
         )}
 
         {view === 'library' && activeTab && (

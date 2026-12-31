@@ -1,62 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Upload,
   ScanLine,
+  Crop,
+  Trash2,
   ArrowLeft,
   ArrowRight,
-  Trash2,
-  CheckCircle2,
   Sparkles,
-  Plus,
   AlertTriangle,
+  ClipboardPaste,
 } from 'lucide-react';
-import type {
-  GuitarStringNumber,
-  TabDocument,
-  TabMeasure,
-  TabNote,
-  TimeSignature,
-} from '../types/tab';
+import type { TabDocument, TabMeasure, TimeSignature } from '../types/tab';
 import {
   generateSampleSongsterrImage,
   scanTabImage,
-  type ScanImageResult,
+  type CropRegion,
   type ScannerImageItem,
 } from '../engine/tabScanner';
-import {
-  positionToNote,
-  STANDARD_TUNING,
-  TUNING_PRESETS,
-} from '../engine/guitarTheory';
-import { audioEngine } from '../engine/audioEngine';
+import { STANDARD_TUNING } from '../engine/guitarTheory';
+import { ImageCropModal } from './ImageCropModal';
 
 interface TabScannerProps {
-  onConfirmScannedTab: (doc: TabDocument) => void;
+  onExtractedTab: (doc: TabDocument, summary: string) => void;
+  incomingPastedFile?: File | null;
+  onConsumeIncomingPastedFile?: () => void;
 }
 
-export function TabScanner({ onConfirmScannedTab }: TabScannerProps) {
+export function TabScanner({
+  onExtractedTab,
+  incomingPastedFile,
+  onConsumeIncomingPastedFile,
+}: TabScannerProps) {
   const [images, setImages] = useState<ScannerImageItem[]>([]);
   const [activeImageId, setActiveImageId] = useState<string | null>(null);
-  const [scanResults, setScanResults] = useState<Record<string, ScanImageResult>>({});
-  const [draftMeasures, setDraftMeasures] = useState<TabMeasure[]>([]);
+  const [croppingItem, setCroppingItem] = useState<{
+    item: ScannerImageItem;
+    isNew: boolean;
+  } | null>(null);
+
   const [isScanning, setIsScanning] = useState(false);
-  const [onlyUncertain, setOnlyUncertain] = useState(false);
-  const [title, setTitle] = useState('Tablatura escaneada');
-  const [bpm, setBpm] = useState(96);
+  const [progressText, setProgressText] = useState('');
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [timeSignature, setTimeSignature] = useState<TimeSignature>({ beats: 3, beatValue: 4 });
-  const [tuningId, setTuningId] = useState('standard');
 
-  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const croppedCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const activeTuning =
-    TUNING_PRESETS.find((p) => p.id === tuningId)?.notes ?? STANDARD_TUNING;
   const activeImage = images.find((img) => img.id === activeImageId) ?? images[0] ?? null;
-  const activeScan = activeImage ? scanResults[activeImage.id] : undefined;
 
-  // Dibujar vista previa recortada + overlay de detección (6 cuerdas, compases, notas)
+  // Renderizar la vista recortada nítida en el área principal
   useEffect(() => {
-    const canvas = previewCanvasRef.current;
+    const canvas = croppedCanvasRef.current;
     if (!canvas || !activeImage) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -74,56 +68,20 @@ export function TabScanner({ onConfirmScannedTab }: TabScannerProps) {
         Math.floor((activeImage.crop.bottom - activeImage.crop.top) * img.naturalHeight),
       );
 
-      const maxW = 1100;
-      const scale = sw > maxW ? maxW / sw : 1;
-      const w = Math.max(16, Math.round(sw * scale));
-      const h = Math.max(16, Math.round(sh * scale));
-
-      canvas.width = w;
-      canvas.height = h;
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
-
-      if (activeScan && activeScan.overlay.croppedWidth === w) {
-        // Líneas de cuerdas detectadas
-        ctx.strokeStyle = 'rgba(91, 143, 185, 0.55)';
-        ctx.lineWidth = 1;
-        for (const group of activeScan.overlay.staffGroups) {
-          for (const ly of group) {
-            ctx.beginPath();
-            ctx.moveTo(0, ly);
-            ctx.lineTo(w, ly);
-            ctx.stroke();
-          }
-        }
-
-        // Barras de compás detectadas
-        ctx.strokeStyle = 'rgba(200, 155, 92, 0.8)';
-        ctx.lineWidth = 2;
-        for (const bx of activeScan.overlay.barlinesX) {
-          ctx.beginPath();
-          ctx.moveTo(bx, 0);
-          ctx.lineTo(bx, h);
-          ctx.stroke();
-        }
-
-        // Cajas de números detectados
-        for (const box of activeScan.overlay.noteBoxes) {
-          ctx.strokeStyle =
-            box.fret === null ? 'rgba(196, 109, 109, 0.95)' : 'rgba(111, 163, 136, 0.9)';
-          ctx.lineWidth = 1.6;
-          ctx.strokeRect(box.x - 2, box.y - 2, box.w + 4, box.h + 4);
-        }
-      }
+      canvas.width = sw;
+      canvas.height = sh;
+      ctx.clearRect(0, 0, sw, sh);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
     };
     img.src = activeImage.dataUrl;
-  }, [activeImage, activeScan]);
+  }, [activeImage]);
 
-  const handleFilesSelected = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+  const loadImageFiles = useCallback(async (files: File[]) => {
+    if (files.length === 0) return;
+    setErrorText(null);
     const loaded: ScannerImageItem[] = [];
 
-    for (const file of Array.from(fileList)) {
+    for (const file of files) {
       if (!file.type.startsWith('image/')) continue;
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -131,35 +89,87 @@ export function TabScanner({ onConfirmScannedTab }: TabScannerProps) {
         reader.onerror = () => reject(reader.error);
         reader.readAsDataURL(file);
       });
-
       const dims = await new Promise<{ w: number; h: number }>((resolve) => {
         const im = new Image();
         im.onload = () => resolve({ w: im.naturalWidth, h: im.naturalHeight });
-        im.onerror = () => resolve({ w: 800, h: 300 });
+        im.onerror = () => resolve({ w: 900, h: 320 });
         im.src = dataUrl;
       });
-
       loaded.push({
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        name: file.name,
+        name: file.name || `captura-${new Date().toLocaleTimeString().replace(/:/g, '-')}.png`,
         dataUrl,
         width: dims.w,
         height: dims.h,
-        crop: { top: 0.05, bottom: 0.95, left: 0.02, right: 0.98 },
+        crop: { top: 0.04, bottom: 0.96, left: 0.02, right: 0.98 },
       });
     }
 
-    if (loaded.length > 0) {
+    if (loaded.length === 1) {
+      setCroppingItem({ item: loaded[0], isNew: true });
+    } else if (loaded.length > 1) {
       setImages((prev) => [...prev, ...loaded]);
-      setActiveImageId((prev) => prev ?? loaded[0].id);
+      setActiveImageId(loaded[0].id);
+      setCroppingItem({ item: loaded[0], isNew: false });
+    }
+  }, []);
+
+  const handleFilesSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    await loadImageFiles(Array.from(fileList));
+  };
+
+  // Recibir imagen pegada globalmente desde App (Ctrl+V en cualquier pestaña)
+  useEffect(() => {
+    if (!incomingPastedFile) return;
+    void loadImageFiles([incomingPastedFile]);
+    onConsumeIncomingPastedFile?.();
+  }, [incomingPastedFile, loadImageFiles, onConsumeIncomingPastedFile]);
+
+  const handlePasteFromClipboardButton = async () => {
+    setErrorText(null);
+    if (!navigator.clipboard || !navigator.clipboard.read) {
+      setErrorText('Presiona Ctrl + V directamente en la página para pegar tu captura de Win + Shift + S.');
+      return;
+    }
+    try {
+      const items = await navigator.clipboard.read();
+      const pastedFiles: File[] = [];
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          pastedFiles.push(
+            new File([blob], `recorte-${Date.now()}.png`, { type: imgType }),
+          );
+        }
+      }
+      if (pastedFiles.length === 0) {
+        setErrorText('No hay ninguna imagen en el portapapeles. Toma una captura con Win + Shift + S y vuelve a intentar.');
+      } else {
+        await loadImageFiles(pastedFiles);
+      }
+    } catch {
+      setErrorText('Usa Ctrl + V directamente para pegar la captura del portapapeles.');
     }
   };
 
   const handleLoadSample = () => {
+    setErrorText(null);
     const sample = generateSampleSongsterrImage();
-    setImages((prev) => [...prev, sample]);
-    setActiveImageId(sample.id);
-    setTitle('Vals de ejemplo (escaneado 3/4)');
+    setCroppingItem({ item: sample, isNew: true });
+  };
+
+  const handleConfirmCrop = (nextCrop: CropRegion) => {
+    if (!croppingItem) return;
+    const updated: ScannerImageItem = { ...croppingItem.item, crop: nextCrop };
+    if (croppingItem.isNew) {
+      setImages((prev) => [...prev, updated]);
+    } else {
+      setImages((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+    }
+    setActiveImageId(updated.id);
+    setCroppingItem(null);
   };
 
   const moveImage = (id: string, dir: -1 | 1) => {
@@ -176,601 +186,281 @@ export function TabScanner({ onConfirmScannedTab }: TabScannerProps) {
 
   const removeImage = (id: string) => {
     setImages((prev) => prev.filter((item) => item.id !== id));
-    setScanResults((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    if (activeImageId === id) {
-      setActiveImageId(null);
-    }
+    if (activeImageId === id) setActiveImageId(null);
   };
 
-  const updateCrop = (field: 'top' | 'bottom' | 'left' | 'right', value: number) => {
-    if (!activeImage) return;
-    setImages((prev) =>
-      prev.map((item) => {
-        if (item.id !== activeImage.id) return item;
-        const nextCrop = { ...item.crop, [field]: value };
-        if (nextCrop.bottom - nextCrop.top < 0.1) return item;
-        if (nextCrop.right - nextCrop.left < 0.1) return item;
-        return { ...item, crop: nextCrop };
-      }),
-    );
-  };
-
-  const runScanAll = async () => {
-    if (images.length === 0) return;
+  const handleExtractTab = async () => {
+    if (images.length === 0 || isScanning) return;
     setIsScanning(true);
-    try {
-      const nextResults: Record<string, ScanImageResult> = {};
-      const combinedMeasures: TabMeasure[] = [];
+    setErrorText(null);
+    setProgressText('Iniciando OCR...');
 
-      for (const img of images) {
+    try {
+      const combinedMeasures: TabMeasure[] = [];
+      let totalNotes = 0;
+      let totalUncertain = 0;
+
+      for (let i = 0; i < images.length; i++) {
+        const img = images[i];
         const res = await scanTabImage(img, {
-          tuning: activeTuning,
+          tuning: STANDARD_TUNING,
           timeSignature,
           startMeasureIndex: combinedMeasures.length,
+          onProgress: (pct, status) => {
+            const prefix = images.length > 1 ? `[${i + 1}/${images.length}] ` : '';
+            setProgressText(`${prefix}${status} (${pct}%)`);
+          },
         });
-        nextResults[img.id] = res;
         combinedMeasures.push(...res.measures);
+        totalNotes += res.detectedNotesCount;
+        totalUncertain += res.uncertainCount;
       }
 
-      setScanResults(nextResults);
-      setDraftMeasures(combinedMeasures);
+      if (combinedMeasures.length === 0) {
+        setErrorText('No se pudieron extraer compases. Intenta ajustar el recorte a las 6 líneas de TAB.');
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const firstName = images[0].name.replace(/\.[^.]+$/, '');
+      const doc: TabDocument = {
+        id: `tab-${Date.now()}`,
+        schemaVersion: 1,
+        metadata: {
+          title: firstName || 'Tablatura escaneada',
+          tuning: [...STANDARD_TUNING],
+          timeSignature,
+          bpm: 96,
+          createdAt: now,
+          updatedAt: now,
+        },
+        measures: combinedMeasures.map((m, idx) => ({ ...m, index: idx })),
+      };
+
+      const uncertainNote =
+        totalUncertain > 0
+          ? ` (${totalUncertain} con "?" listas para corregir con un clic)`
+          : '';
+      onExtractedTab(
+        doc,
+        `Extracción lista: ${totalNotes} notas detectadas${uncertainNote}.`,
+      );
+    } catch {
+      setErrorText('Ocurrió un error al analizar la captura. Inténtalo de nuevo.');
     } finally {
       setIsScanning(false);
+      setProgressText('');
     }
-  };
-
-  const updateDraftNote = (
-    measureId: string,
-    noteId: string,
-    patch: Partial<Pick<TabNote, 'string' | 'fret' | 'beat' | 'duration'>>,
-  ) => {
-    setDraftMeasures((prev) =>
-      prev.map((m) => {
-        if (m.id !== measureId) return m;
-        return {
-          ...m,
-          notes: m.notes.map((n) => {
-            if (n.id !== noteId) return n;
-            const nextString = patch.string ?? n.string;
-            const nextFret = patch.fret !== undefined ? patch.fret : n.fret;
-            let noteName = '?';
-            let octave: number | null = null;
-            if (nextFret !== null) {
-              const info = positionToNote(nextString, nextFret, activeTuning);
-              noteName = info.noteName;
-              octave = info.octave;
-            }
-            return {
-              ...n,
-              ...patch,
-              string: nextString,
-              fret: nextFret,
-              noteName,
-              octave,
-              uncertain: nextFret === null,
-            };
-          }),
-        };
-      }),
-    );
-  };
-
-  const deleteDraftNote = (measureId: string, noteId: string) => {
-    setDraftMeasures((prev) =>
-      prev.map((m) =>
-        m.id === measureId ? { ...m, notes: m.notes.filter((n) => n.id !== noteId) } : m,
-      ),
-    );
-  };
-
-  const addDraftNote = (measureId: string) => {
-    setDraftMeasures((prev) =>
-      prev.map((m) => {
-        if (m.id !== measureId) return m;
-        const info = positionToNote(1, 0, activeTuning);
-        const newNote: TabNote = {
-          id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          string: 1,
-          fret: 0,
-          beat: 0,
-          duration: 0.5,
-          noteName: info.noteName,
-          octave: info.octave,
-          uncertain: false,
-        };
-        return { ...m, notes: [...m.notes, newNote] };
-      }),
-    );
-  };
-
-  const updateDraftMeasureChord = (measureId: string, chord: string) => {
-    setDraftMeasures((prev) =>
-      prev.map((m) => (m.id === measureId ? { ...m, chord: chord || undefined } : m)),
-    );
-  };
-
-  const uncertainTotal = draftMeasures.reduce(
-    (acc, m) => acc + m.notes.filter((n) => n.uncertain || n.fret === null).length,
-    0,
-  );
-
-  const handleConfirm = () => {
-    if (draftMeasures.length === 0) return;
-    const now = new Date().toISOString();
-    const doc: TabDocument = {
-      id: `tab-${Date.now()}`,
-      schemaVersion: 1,
-      metadata: {
-        title: title.trim() || 'Tablatura escaneada',
-        tuning: [...activeTuning],
-        timeSignature,
-        bpm,
-        createdAt: now,
-        updatedAt: now,
-      },
-      measures: draftMeasures.map((m, idx) => ({ ...m, index: idx })),
-    };
-    onConfirmScannedTab(doc);
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-      {/* Paso 1: Subida múltiple y configuración */}
-      <section className="panel">
-        <div className="panel-header">
-          <h2 className="panel-title">
-            <ScanLine size={17} />
-            Importador y escáner de capturas (Songsterr / Songscription)
-          </h2>
+    <div className="scanner-simple-flow">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          void handleFilesSelected(e.target.files);
+          e.target.value = '';
+        }}
+      />
 
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              style={{ display: 'none' }}
-              onChange={(e) => void handleFilesSelected(e.target.files)}
-            />
+      {/* Estado inicial limpio: subir captura */}
+      {images.length === 0 ? (
+        <section className="panel scanner-dropzone">
+          <ScanLine size={34} style={{ color: 'var(--accent-primary)' }} />
+          <h2 style={{ margin: '0.25rem 0 0', fontSize: '1.1rem' }}>
+            Escanea tu captura de tablatura
+          </h2>
+          <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.88rem', maxWidth: 480 }}>
+            Toma una captura con <span className="kbd">Win + Shift + S</span> y pégala directamente con{' '}
+            <span className="kbd">Ctrl + V</span>, o sube una imagen de Songsterr / Songscription.
+          </p>
+          {errorText && (
+            <p style={{ margin: 0, fontSize: '0.83rem', color: 'var(--accent-danger)' }}>
+              {errorText}
+            </p>
+          )}
+          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'center', marginTop: '0.5rem' }}>
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-primary btn-lg"
+              onClick={() => void handlePasteFromClipboardButton()}
+            >
+              <ClipboardPaste size={17} />
+              Pegar captura (Ctrl+V)
+            </button>
+            <button
+              type="button"
+              className="btn btn-lg"
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={15} />
-              Subir capturas (1, 2, 3...)
+              <Upload size={17} />
+              Subir archivo
             </button>
-            <button type="button" className="btn" onClick={handleLoadSample}>
+            <button
+              type="button"
+              className="btn"
+              onClick={handleLoadSample}
+            >
               <Sparkles size={15} />
-              Cargar captura de ejemplo (3/4)
+              Ejemplo 3/4
             </button>
           </div>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            gap: '0.6rem',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            marginBottom: '0.75rem',
-          }}
-        >
-          <input
-            type="text"
-            className="input"
-            style={{ flex: '1 1 200px', maxWidth: 300 }}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Título del arreglo"
-            aria-label="Título de la tablatura escaneada"
-          />
-
-          <select
-            className="select"
-            value={`${timeSignature.beats}/${timeSignature.beatValue}`}
-            onChange={(e) => {
-              const [b, bv] = e.target.value.split('/').map(Number);
-              setTimeSignature({ beats: b, beatValue: bv });
-            }}
-            aria-label="Compás de las capturas"
-          >
-            <option value="3/4">Compás 3/4</option>
-            <option value="4/4">Compás 4/4</option>
-            <option value="6/8">Compás 6/8</option>
-          </select>
-
-          <select
-            className="select"
-            value={tuningId}
-            onChange={(e) => setTuningId(e.target.value)}
-            aria-label="Afinación"
-          >
-            {TUNING_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-
-          <label className="slider-field">
-            <span>BPM</span>
-            <input
-              type="number"
-              className="input"
-              style={{ width: 68 }}
-              min={30}
-              max={240}
-              value={bpm}
-              onChange={(e) => setBpm(Math.max(30, Math.min(240, Number(e.target.value) || 96)))}
-            />
-          </label>
-
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={images.length === 0 || isScanning}
-            onClick={() => void runScanAll()}
-          >
-            <ScanLine size={15} />
-            {isScanning ? 'Analizando...' : `Extraer TAB (${images.length})`}
-          </button>
-        </div>
-
-        {/* Cola de capturas con reordenamiento */}
-        {images.length > 0 ? (
-          <div className="scanner-queue">
-            {images.map((item, idx) => (
-              <div
-                key={item.id}
-                className={`queue-thumb ${activeImage?.id === item.id ? 'active' : ''}`}
-                onClick={() => setActiveImageId(item.id)}
-              >
-                <img src={item.dataUrl} alt={item.name} />
-                <div style={{ fontSize: '0.75rem', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  #{idx + 1} · {item.name}
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.2rem' }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    disabled={idx === 0}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      moveImage(item.id, -1);
-                    }}
-                    title="Mover antes"
-                  >
-                    <ArrowLeft size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    disabled={idx === images.length - 1}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      moveImage(item.id, 1);
-                    }}
-                    title="Mover después"
-                  >
-                    <ArrowRight size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeImage(item.id);
-                    }}
-                    title="Quitar captura"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-            Sube una o varias capturas de pantalla de tablaturas (6 cuerdas) o pulsa &ldquo;Cargar captura de ejemplo (3/4)&rdquo; para probar la extracción lado a lado.
-          </p>
-        )}
-      </section>
-
-      {/* Paso 2: Vista lado a lado — Imagen original + recorte vs. Corrección rápida */}
-      {activeImage && (
-        <div className="scanner-split">
-          <section className="panel">
-            <div className="panel-header">
-              <h3 className="panel-title">Imagen original y recorte por sistema</h3>
-              {activeScan && (
-                <span className="badge badge-same">
-                  {activeScan.detectedNotesCount} notas detectadas
-                </span>
-              )}
-            </div>
-
-            <div className="scanner-canvas-wrap">
-              <canvas ref={previewCanvasRef} />
-            </div>
-
-            <div className="crop-sliders">
-              <label>
-                Recorte superior ({Math.round(activeImage.crop.top * 100)}%)
-                <input
-                  type="range"
-                  min={0}
-                  max={0.85}
-                  step={0.01}
-                  value={activeImage.crop.top}
-                  onChange={(e) => updateCrop('top', Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Recorte inferior ({Math.round(activeImage.crop.bottom * 100)}%)
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1}
-                  step={0.01}
-                  value={activeImage.crop.bottom}
-                  onChange={(e) => updateCrop('bottom', Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Recorte izquierdo ({Math.round(activeImage.crop.left * 100)}%)
-                <input
-                  type="range"
-                  min={0}
-                  max={0.85}
-                  step={0.01}
-                  value={activeImage.crop.left}
-                  onChange={(e) => updateCrop('left', Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Recorte derecho ({Math.round(activeImage.crop.right * 100)}%)
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1}
-                  step={0.01}
-                  value={activeImage.crop.right}
-                  onChange={(e) => updateCrop('right', Number(e.target.value))}
-                />
-              </label>
-            </div>
-
-            {activeScan?.warnings.map((w, i) => (
-              <p
-                key={i}
-                style={{
-                  margin: '0.65rem 0 0',
-                  fontSize: '0.8rem',
-                  color: 'var(--accent-octave)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
+        </section>
+      ) : (
+        /* Vista principal tras recortar: imagen nítida + botón grande "Extraer TAB" justo debajo */
+        <section className="panel scanner-ready-panel">
+          <div className="panel-header" style={{ marginBottom: '0.6rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span className="badge badge-primary">
+                {images.length} {images.length === 1 ? 'captura lista' : 'capturas en cola'}
+              </span>
+              <select
+                className="select"
+                style={{ minHeight: 32, padding: '0.2rem 0.5rem' }}
+                value={`${timeSignature.beats}/${timeSignature.beatValue}`}
+                onChange={(e) => {
+                  const [b, bv] = e.target.value.split('/').map(Number);
+                  setTimeSignature({ beats: b, beatValue: bv });
                 }}
+                aria-label="Compás"
               >
-                <AlertTriangle size={14} />
-                {w}
-              </p>
-            ))}
-          </section>
+                <option value="3/4">3/4</option>
+                <option value="4/4">4/4</option>
+                <option value="6/8">6/8</option>
+              </select>
+            </div>
 
-          <section className="panel">
-            <div className="panel-header">
-              <h3 className="panel-title">Corrección rápida antes de confirmar</h3>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                {uncertainTotal > 0 && (
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${onlyUncertain ? 'btn-danger' : ''}`}
-                    onClick={() => setOnlyUncertain((v) => !v)}
-                  >
-                    {onlyUncertain ? 'Ver todas' : `Solo "?" (${uncertainTotal})`}
-                  </button>
-                )}
-
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+              {activeImage && (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={draftMeasures.length === 0}
-                  onClick={handleConfirm}
+                  className="btn btn-sm"
+                  onClick={() => setCroppingItem({ item: activeImage, isNew: false })}
                 >
-                  <CheckCircle2 size={15} />
-                  Confirmar y guardar en IndexedDB
+                  <Crop size={14} />
+                  Ajustar recorte
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handlePasteFromClipboardButton()}
+              >
+                <ClipboardPaste size={14} />
+                Pegar (Ctrl+V)
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload size={14} />
+                Añadir otra
+              </button>
             </div>
+          </div>
 
-            {draftMeasures.length === 0 ? (
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', margin: 0 }}>
-                Ajusta el recorte si hace falta y pulsa &ldquo;Extraer TAB&rdquo; para reconstruir los compases y revisar las notas aquí.
-              </p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: 540, overflowY: 'auto' }}>
-                {draftMeasures.map((measure, mIdx) => {
-                  const visibleNotes = onlyUncertain
-                    ? measure.notes.filter((n) => n.uncertain || n.fret === null)
-                    : measure.notes;
-
-                  return (
-                    <div
-                      key={measure.id}
-                      style={{
-                        border: '1px solid var(--border-subtle)',
-                        borderRadius: 9,
-                        padding: '0.6rem',
-                        background: 'var(--bg-app)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '0.5rem',
-                          marginBottom: '0.45rem',
+          {/* Tira compacta si hay varias capturas */}
+          {images.length > 1 && (
+            <div className="scanner-queue" style={{ marginBottom: '0.7rem' }}>
+              {images.map((item, idx) => (
+                <div
+                  key={item.id}
+                  className={`queue-thumb ${activeImage?.id === item.id ? 'active' : ''}`}
+                  onClick={() => setActiveImageId(item.id)}
+                >
+                  <img src={item.dataUrl} alt={item.name} />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '0.74rem', fontWeight: 600 }}>#{idx + 1}</span>
+                    <div style={{ display: 'flex', gap: 2 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={idx === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveImage(item.id, -1);
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                          <span className="badge">Compás {mIdx + 1}</span>
-                          <input
-                            type="text"
-                            className="chord-input"
-                            value={measure.chord ?? ''}
-                            placeholder="Acorde"
-                            onChange={(e) => updateDraftMeasureChord(measure.id, e.target.value)}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => addDraftNote(measure.id)}
-                        >
-                          <Plus size={13} />
-                          Nota
-                        </button>
-                      </div>
-
-                      {visibleNotes.length === 0 ? (
-                        <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                          Sin notas en este compás.
-                        </span>
-                      ) : (
-                        <table className="quick-fix-table">
-                          <thead>
-                            <tr>
-                              <th>Cuerda</th>
-                              <th>Traste</th>
-                              <th>Tiempo</th>
-                              <th>Duración</th>
-                              <th>Nota</th>
-                              <th />
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {visibleNotes.map((note) => {
-                              const isUnc = note.uncertain || note.fret === null;
-                              return (
-                                <tr key={note.id} className={isUnc ? 'row-uncertain' : ''}>
-                                  <td>
-                                    <select
-                                      className="select"
-                                      style={{ minHeight: 28, padding: '0.1rem 0.3rem' }}
-                                      value={note.string}
-                                      onChange={(e) =>
-                                        updateDraftNote(measure.id, note.id, {
-                                          string: Number(e.target.value) as GuitarStringNumber,
-                                        })
-                                      }
-                                    >
-                                      {[1, 2, 3, 4, 5, 6].map((s) => (
-                                        <option key={s} value={s}>
-                                          C{s}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </td>
-                                  <td>
-                                    <input
-                                      type="number"
-                                      className="input"
-                                      style={{ width: 58, minHeight: 28, padding: '0.1rem 0.35rem' }}
-                                      min={0}
-                                      max={24}
-                                      placeholder="?"
-                                      value={note.fret ?? ''}
-                                      onChange={(e) => {
-                                        const v = e.target.value.trim();
-                                        updateDraftNote(measure.id, note.id, {
-                                          fret:
-                                            v === ''
-                                              ? null
-                                              : Math.max(0, Math.min(24, Number.parseInt(v, 10))),
-                                        });
-                                      }}
-                                    />
-                                  </td>
-                                  <td>
-                                    <input
-                                      type="number"
-                                      className="input"
-                                      style={{ width: 58, minHeight: 28, padding: '0.1rem 0.35rem' }}
-                                      min={0}
-                                      max={timeSignature.beats - 0.25}
-                                      step={0.5}
-                                      value={note.beat}
-                                      onChange={(e) =>
-                                        updateDraftNote(measure.id, note.id, {
-                                          beat: Math.max(0, Number(e.target.value) || 0),
-                                        })
-                                      }
-                                    />
-                                  </td>
-                                  <td>
-                                    <select
-                                      className="select"
-                                      style={{ minHeight: 28, padding: '0.1rem 0.3rem' }}
-                                      value={note.duration}
-                                      onChange={(e) =>
-                                        updateDraftNote(measure.id, note.id, {
-                                          duration: Number(e.target.value),
-                                        })
-                                      }
-                                    >
-                                      <option value={0.5}>1/8</option>
-                                      <option value={1}>1/4</option>
-                                      <option value={1.5}>1/4.</option>
-                                      <option value={2}>1/2</option>
-                                      <option value={3}>3/4</option>
-                                    </select>
-                                  </td>
-                                  <td>
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-ghost"
-                                      disabled={note.fret === null}
-                                      onClick={() => {
-                                        if (note.fret !== null) {
-                                          audioEngine.playPosition(note.string, note.fret, activeTuning);
-                                        }
-                                      }}
-                                      title="Escuchar nota"
-                                    >
-                                      {note.fret !== null ? `${note.noteName}${note.octave}` : '?'}
-                                    </button>
-                                  </td>
-                                  <td>
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-ghost"
-                                      onClick={() => deleteDraftNote(measure.id, note.id)}
-                                      title="Eliminar nota"
-                                    >
-                                      <Trash2 size={13} />
-                                    </button>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      )}
+                        <ArrowLeft size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={idx === images.length - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveImage(item.id, 1);
+                        }}
+                      >
+                        <ArrowRight size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeImage(item.id);
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Captura recortada grande y nítida */}
+          <div className="scanner-preview-frame">
+            <canvas ref={croppedCanvasRef} />
+          </div>
+
+          {errorText && (
+            <p
+              style={{
+                margin: '0.6rem 0 0',
+                fontSize: '0.84rem',
+                color: 'var(--accent-danger)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+              }}
+            >
+              <AlertTriangle size={15} />
+              {errorText}
+            </p>
+          )}
+
+          {/* Botón grande y obvio justo DEBAJO de la captura */}
+          <div className="scanner-extract-cta">
+            <button
+              type="button"
+              className="btn btn-primary btn-xl"
+              disabled={isScanning}
+              onClick={() => void handleExtractTab()}
+            >
+              <ScanLine size={19} />
+              {isScanning ? progressText || 'Extrayendo TAB...' : 'Extraer TAB'}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Modal interactivo de recorte tipo galería */}
+      {croppingItem && (
+        <ImageCropModal
+          imageUrl={croppingItem.item.dataUrl}
+          imageName={croppingItem.item.name}
+          initialCrop={croppingItem.item.crop}
+          onConfirm={handleConfirmCrop}
+          onCancel={() => setCroppingItem(null)}
+        />
       )}
     </div>
   );

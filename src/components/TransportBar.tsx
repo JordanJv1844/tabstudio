@@ -6,7 +6,7 @@ import {
   VolumeX,
   Undo2,
   Redo2,
-  Plus,
+  Download,
 } from 'lucide-react';
 import type { GuitarTimbre } from '../engine/audioEngine';
 
@@ -19,10 +19,6 @@ interface TransportBarProps {
   onSpeedChange: (percent: number) => void;
   loopEnabled: boolean;
   onToggleLoop: () => void;
-  loopStartMeasure: number;
-  loopEndMeasure: number;
-  totalMeasures: number;
-  onLoopRangeChange: (start: number, end: number) => void;
   volume: number;
   onVolumeChange: (v: number) => void;
   timbre: GuitarTimbre;
@@ -32,7 +28,7 @@ interface TransportBarProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  onAddMeasure: () => void;
+  onExportJson: () => void;
 }
 
 export function TransportBar({
@@ -44,10 +40,6 @@ export function TransportBar({
   onSpeedChange,
   loopEnabled,
   onToggleLoop,
-  loopStartMeasure,
-  loopEndMeasure,
-  totalMeasures,
-  onLoopRangeChange,
   volume,
   onVolumeChange,
   timbre,
@@ -57,12 +49,12 @@ export function TransportBar({
   canRedo,
   onUndo,
   onRedo,
-  onAddMeasure,
+  onExportJson,
 }: TransportBarProps) {
   const effectiveBpm = Math.round((bpm * speedPercent) / 100);
 
   return (
-    <div className="panel transport-bar" role="region" aria-label="Controles de reproducción">
+    <div className="panel transport-bar compact-toolbar" role="region" aria-label="Controles principales">
       <div className="transport-group">
         <button
           type="button"
@@ -70,7 +62,7 @@ export function TransportBar({
           onClick={onTogglePlay}
           title="Reproducir o detener (Espacio)"
         >
-          {isPlaying ? <Square size={16} /> : <Play size={16} />}
+          {isPlaying ? <Square size={15} /> : <Play size={15} />}
           {isPlaying ? 'Detener' : 'Reproducir'}
         </button>
 
@@ -81,54 +73,17 @@ export function TransportBar({
           title="Activar/desactivar bucle A-B (L)"
         >
           <Repeat size={15} />
-          Loop A-B
+          Loop A–B
         </button>
-
-        <div className="slider-field" title="Rango de compases para el bucle A-B">
-          <span>Comp.</span>
-          <select
-            className="select"
-            style={{ minHeight: 32, padding: '0.2rem 0.4rem' }}
-            value={loopStartMeasure}
-            onChange={(e) => {
-              const nextStart = Number(e.target.value);
-              onLoopRangeChange(nextStart, Math.max(nextStart, loopEndMeasure));
-            }}
-            aria-label="Compás inicial del bucle"
-          >
-            {Array.from({ length: totalMeasures }, (_, i) => (
-              <option key={i} value={i}>
-                {i + 1}
-              </option>
-            ))}
-          </select>
-          <span>a</span>
-          <select
-            className="select"
-            style={{ minHeight: 32, padding: '0.2rem 0.4rem' }}
-            value={loopEndMeasure}
-            onChange={(e) => {
-              const nextEnd = Number(e.target.value);
-              onLoopRangeChange(Math.min(loopStartMeasure, nextEnd), nextEnd);
-            }}
-            aria-label="Compás final del bucle"
-          >
-            {Array.from({ length: totalMeasures }, (_, i) => (
-              <option key={i} value={i}>
-                {i + 1}
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
 
       <div className="transport-group">
-        <label className="slider-field">
+        <label className="slider-field" title="Tempo base">
           <span>BPM</span>
           <input
             type="number"
             className="input"
-            style={{ width: 64, minHeight: 32, padding: '0.2rem 0.4rem' }}
+            style={{ width: 60, minHeight: 32, padding: '0.18rem 0.35rem' }}
             min={30}
             max={240}
             value={bpm}
@@ -136,8 +91,8 @@ export function TransportBar({
           />
         </label>
 
-        <label className="slider-field" title="Velocidad de práctica (50% a 100%)">
-          <span>Vel. {speedPercent}% ({effectiveBpm})</span>
+        <label className="slider-field" title="Velocidad de práctica (50%–100%)">
+          <span>{speedPercent}% ({effectiveBpm})</span>
           <input
             type="range"
             min={50}
@@ -150,8 +105,8 @@ export function TransportBar({
 
         {audioSupported && (
           <>
-            <label className="slider-field" title="Volumen de guitarra">
-              {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            <label className="slider-field" title="Volumen">
+              {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
               <input
                 type="range"
                 min={0}
@@ -162,8 +117,7 @@ export function TransportBar({
             </label>
 
             <select
-              className="select"
-              style={{ minHeight: 32, padding: '0.2rem 0.5rem' }}
+              className="select select-compact"
               value={timbre}
               onChange={(e) => onTimbreChange(e.target.value as GuitarTimbre)}
               aria-label="Timbre de guitarra"
@@ -184,7 +138,7 @@ export function TransportBar({
           title="Deshacer (Ctrl+Z)"
           aria-label="Deshacer"
         >
-          <Undo2 size={16} />
+          <Undo2 size={15} />
         </button>
         <button
           type="button"
@@ -194,16 +148,16 @@ export function TransportBar({
           title="Rehacer (Ctrl+Y)"
           aria-label="Rehacer"
         >
-          <Redo2 size={16} />
+          <Redo2 size={15} />
         </button>
         <button
           type="button"
           className="btn"
-          onClick={onAddMeasure}
-          title="Añadir nuevo compás al final"
+          onClick={onExportJson}
+          title="Guardar / Exportar JSON"
         >
-          <Plus size={15} />
-          Compás
+          <Download size={15} />
+          Exportar JSON
         </button>
       </div>
     </div>
