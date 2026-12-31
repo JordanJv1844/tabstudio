@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="96" fill="#161d28"/>
+  <rect x="36" y="36" width="440" height="440" rx="68" fill="none" stroke="#334155" stroke-width="10"/>
+  <g stroke="#64748b" stroke-width="7" stroke-linecap="round">
+    <line x1="92" y1="144" x2="420" y2="144"/>
+    <line x1="92" y1="189" x2="420" y2="189"/>
+    <line x1="92" y1="234" x2="420" y2="234"/>
+    <line x1="92" y1="279" x2="420" y2="279"/>
+    <line x1="92" y1="324" x2="420" y2="324"/>
+    <line x1="92" y1="369" x2="420" y2="369"/>
+  </g>
+  <circle cx="192" cy="189" r="34" fill="#5b8fb9"/>
+  <text x="192" y="202" text-anchor="middle" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="36" font-weight="700">5</text>
+  <circle cx="308" cy="279" r="34" fill="#c89b5c"/>
+  <text x="308" y="292" text-anchor="middle" fill="#0f141c" font-family="system-ui, sans-serif" font-size="36" font-weight="700">7</text>
+  <circle cx="372" cy="144" r="28" fill="#6fa388"/>
+  <text x="372" y="156" text-anchor="middle" fill="#0f141c" font-family="system-ui, sans-serif" font-size="30" font-weight="700">0</text>
+</svg>
