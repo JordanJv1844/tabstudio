@@ -278,9 +278,10 @@ function buildSmoothGrayscaleDigitCanvas(
 
     const span = Math.max(1, maxV - minV);
     for (let i = 0; i < vals.length; i++) {
-      // Estiramiento suave: empuja el fondo gris claro hacia blanco puro (255) y la tinta hacia negro (0)
+      // Preservar trazos finos anti-aliased (clave para que el "4" y el "6" no pierdan curvas ni diagonales)
       const norm = (vals[i] - minV) / span;
-      const enhanced = norm > 0.72 ? 255 : norm < 0.25 ? 0 : Math.round(((norm - 0.25) / 0.47) * 255);
+      const enhanced =
+        norm > 0.84 ? 255 : norm < 0.34 ? 0 : Math.round(((norm - 0.34) / 0.5) * 255);
       const p = i * 4;
       imgData.data[p] = enhanced;
       imgData.data[p + 1] = enhanced;
@@ -783,16 +784,24 @@ export async function scanTabImage(
     }
 
     const targetList = notesByMeasure[c.measureIdx];
-    if (
-      !targetList.some(
-        (n) => n.string === c.stringNumber && Math.abs(n.beat - c.quantizedBeat) < 0.12,
+    let assignedBeat = c.quantizedBeat;
+    const maxBeat = timeSignature.beats - 0.5;
+    // Si dos notas rápidas en la misma cuerda caen en el mismo slot (ej. "3-3"), mover al siguiente slot libre
+    while (
+      assignedBeat <= maxBeat + 0.01 &&
+      targetList.some(
+        (n) => n.string === c.stringNumber && Math.abs(n.beat - assignedBeat) < 0.12,
       )
     ) {
+      assignedBeat += 0.5;
+    }
+
+    if (assignedBeat <= maxBeat + 0.01) {
       targetList.push({
         id: `scan-${item.id}-${c.staffIdx}-${c.segIdx}-s${c.stringNumber}-${c.bx0}`,
         string: c.stringNumber,
         fret: detectedFret,
-        beat: c.quantizedBeat,
+        beat: assignedBeat,
         duration: 0.5,
         noteName,
         octave,
