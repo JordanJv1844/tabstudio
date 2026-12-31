@@ -1816,3 +1816,495 @@ textarea {
     padding: 0.5rem;
   }
 }
+
+/* === Rediseño limpio: Header 1 fila, Drawer, Barra Inferior, Bottom Sheet, Cursor y Toast === */
+.minimal-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: 50px;
+  padding: 0 0.65rem;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.minimal-header-title {
+  flex: 1;
+  text-align: center;
+  font-size: 0.96rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 0.35rem;
+}
+
+.minimal-header-right {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.sync-icon-btn {
+  position: relative;
+}
+
+.sync-dot-mini {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  border: 1.5px solid var(--bg-surface);
+}
+
+.sync-dot-mini.synced {
+  background: var(--accent-same);
+}
+
+.sync-dot-mini.error {
+  background: var(--accent-danger);
+}
+
+.sync-dot-mini.syncing,
+.sync-dot.syncing {
+  background: var(--accent-primary);
+}
+
+@keyframes tabstudio-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.spin {
+  animation: tabstudio-spin 1s linear infinite;
+}
+
+.app-main.has-bottom-player {
+  padding-bottom: calc(5.2rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Barra contextual del editor */
+.tab-sheet-panel {
+  padding: 0.75rem 0.8rem;
+}
+
+.tab-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.65rem;
+}
+
+.ctab-chord-text {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--accent-octave);
+  padding-left: 2px;
+  pointer-events: none;
+}
+
+/* Barra vertical de cursor de inicio de reproducción en Modo Ver */
+.ctab-cell.is-cursor::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2.5px;
+  background: var(--accent-primary);
+  border-radius: 0;
+  height: auto;
+  z-index: 3;
+}
+
+.ctab-cell.mode-view:hover::after {
+  background: rgba(91, 143, 185, 0.14);
+}
+
+/* === Drawer Lateral (Menú Hamburguesa) === */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(6, 10, 16, 0.65);
+  backdrop-filter: blur(3px);
+  display: flex;
+}
+
+.side-drawer {
+  width: min(300px, 84vw);
+  height: 100%;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-md);
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0.9rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.drawer-primary-actions {
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.drawer-section-label {
+  padding: 0.65rem 0.9rem 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.drawer-tabs-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 0.55rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.drawer-tab-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.drawer-tab-item:hover {
+  background: var(--bg-hover);
+}
+
+.drawer-tab-item.active {
+  background: var(--accent-primary-soft);
+  border: 1px solid var(--accent-primary);
+}
+
+.drawer-tab-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-tab-title {
+  font-size: 0.86rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drawer-tab-meta {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.drawer-footer {
+  border-top: 1px solid var(--border-subtle);
+  padding: 0.5rem 0.55rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.drawer-footer-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.drawer-footer-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* === Barra Inferior Fija de Reproducción (solo iconos) === */
+.bottom-player-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.75rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.bottom-player-inner {
+  max-width: 480px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 0.5rem;
+}
+
+.player-icon-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.player-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.player-icon-btn.active {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+.player-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.player-play-btn {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent-primary);
+  color: var(--accent-primary-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.1s, filter 0.15s;
+}
+
+.player-play-btn:hover {
+  filter: brightness(1.08);
+}
+
+.player-play-btn:active {
+  transform: scale(0.95);
+}
+
+.player-play-btn.playing {
+  background: var(--accent-danger);
+}
+
+/* === Bottom Sheet de Opciones (3 puntos) === */
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(6, 10, 16, 0.72);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.bottom-sheet {
+  width: min(520px, 100%);
+  max-height: 86dvh;
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-bottom: none;
+  border-radius: 18px 18px 0 0;
+  padding: 0.55rem 1rem calc(1.1rem + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  box-shadow: var(--shadow-md);
+}
+
+.sheet-handle-bar {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  margin: 0 auto 0.1rem;
+}
+
+.sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sheet-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.45rem;
+}
+
+.sheet-quick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  cursor: pointer;
+  padding: 0.2rem 0;
+}
+
+.sheet-quick-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sheet-quick-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+}
+
+.sheet-quick-btn.active .sheet-quick-icon {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary-text);
+}
+
+.sheet-card {
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 0.75rem 0.85rem;
+}
+
+.sheet-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sheet-card-label {
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.bpm-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.bpm-text-input {
+  width: 64px;
+  text-align: center;
+  font-weight: 700;
+  min-height: 32px;
+  padding: 0.15rem 0.3rem;
+}
+
+.speed-presets-row {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.45rem 0 0.55rem;
+}
+
+.sheet-range {
+  width: 100%;
+  accent-color: var(--accent-primary);
+}
+
+/* === Notificación Flotante (Toast con swipe) === */
+.floating-toast {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  margin-left: -170px;
+  width: 340px;
+  max-width: calc(100vw - 1.5rem);
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  box-shadow: var(--shadow-md);
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+.floating-toast.ok {
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-same);
+  color: var(--text-primary);
+}
+
+.floating-toast.err {
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-danger);
+  color: var(--text-primary);
+}
+
+.floating-toast.info {
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-primary);
+  color: var(--text-primary);
+}
+
+@media (max-width: 400px) {
+  .floating-toast {
+    left: 0.75rem;
+    right: 0.75rem;
+    margin-left: 0;
+    width: auto;
+  }
+}

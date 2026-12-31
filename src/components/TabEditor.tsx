@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Volume2 } from 'lucide-react';
+import { Plus, Trash2, X } from 'lucide-react';
 import type { GuitarStringNumber, TabDocument, TabNote } from '../types/tab';
-import { getStringShortLabel, TUNING_PRESETS } from '../engine/guitarTheory';
+import { getStringShortLabel } from '../engine/guitarTheory';
+import { MULTI_NOTE_PALETTE } from './InteractiveFretboard';
 
 export interface SelectedNoteRef {
   measureIndex: number;
@@ -15,22 +16,27 @@ export interface LoopSlotRange {
 
 interface TabEditorProps {
   tab: TabDocument;
-  selectedNoteRef: SelectedNoteRef | null;
+  editMode: boolean;
+  selectedNoteRefs: SelectedNoteRef[];
+  cursorSlot: number;
   playingSlot: number | null;
   loopEnabled: boolean;
   loopRange: LoopSlotRange;
+  onCursorSlotChange: (slot: number) => void;
   onLoopRangeChange: (range: LoopSlotRange) => void;
-  onSelectNote: (measureIndex: number, note: TabNote) => void;
-  onCellClick: (measureIndex: number, stringNumber: GuitarStringNumber, beat: number) => void;
+  onSelectSingleNote: (measureIndex: number, note: TabNote, globalSlot: number) => void;
+  onToggleMultiNote: (measureIndex: number, note: TabNote, globalSlot: number) => void;
+  onClearSelection: () => void;
+  onCellInsert: (measureIndex: number, stringNumber: GuitarStringNumber, beat: number, globalSlot: number) => void;
   onUpdateNoteFret: (measureIndex: number, noteId: string, fret: number | null) => void;
   onDeleteNote: (measureIndex: number, noteId: string) => void;
   onUpdateMeasureChord: (measureIndex: number, chord: string) => void;
   onUpdateMetadata: (patch: Partial<TabDocument['metadata']>) => void;
   onAddMeasure: () => void;
-  onPreviewNote: (note: TabNote) => void;
 }
 
 const STRINGS: GuitarStringNumber[] = [1, 2, 3, 4, 5, 6];
+const LONG_PRESS_MS = 380;
 
 function computeMeasuresPerRow(width: number): number {
   if (width >= 1120) return 4;
@@ -40,19 +46,23 @@ function computeMeasuresPerRow(width: number): number {
 
 export function TabEditor({
   tab,
-  selectedNoteRef,
+  editMode,
+  selectedNoteRefs,
+  cursorSlot,
   playingSlot,
   loopEnabled,
   loopRange,
+  onCursorSlotChange,
   onLoopRangeChange,
-  onSelectNote,
-  onCellClick,
+  onSelectSingleNote,
+  onToggleMultiNote,
+  onClearSelection,
+  onCellInsert,
   onUpdateNoteFret,
   onDeleteNote,
   onUpdateMeasureChord,
   onUpdateMetadata,
   onAddMeasure,
-  onPreviewNote,
 }: TabEditorProps) {
   const [inlineEditKey, setInlineEditKey] = useState<string | null>(null);
   const [inlineValue, setInlineValue] = useState('');
@@ -62,6 +72,8 @@ export function TabEditor({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dragStartSlotRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -76,15 +88,13 @@ export function TabEditor({
 
   const beatsPerMeasure = tab.metadata.timeSignature.beats;
   const slotsPerMeasure = Math.max(4, beatsPerMeasure * 2);
+  const isMultiSelectActive = !editMode && selectedNoteRefs.length > 1;
+  const primaryRef = selectedNoteRefs.length === 1 ? selectedNoteRefs[0] : null;
+  const primaryNote =
+    primaryRef !== null
+      ? tab.measures[primaryRef.measureIndex]?.notes.find((n) => n.id === primaryRef.noteId) ?? null
+      : null;
 
-  const selectedMeasure =
-    selectedNoteRef !== null ? tab.measures[selectedNoteRef.measureIndex] : undefined;
-  const selectedNote = selectedMeasure?.notes.find((n) => n.id === selectedNoteRef?.noteId);
-
-  const currentTuningKey = tab.metadata.tuning.join(',');
-  const activePreset = TUNING_PRESETS.find((p) => p.notes.join(',') === currentTuningKey);
-
-  // Agrupar compases en sistemas/filas horizontales que crecen hacia abajo (como una tablatura real)
   const systems: number[][] = [];
   for (let i = 0; i < tab.measures.length; i += measuresPerRow) {
     const rowIndices: number[] = [];
@@ -112,6 +122,13 @@ export function TabEditor({
     dragStartSlotRef.current = null;
   };
 
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
   const commitInlineEdit = (measureIndex: number, noteId: string) => {
     const trimmed = inlineValue.trim();
     if (trimmed === '') {
@@ -128,86 +145,60 @@ export function TabEditor({
   return (
     <section
       ref={containerRef}
-      className="panel"
+      className="panel tab-sheet-panel"
       aria-label="Tablatura"
       onPointerUp={handleRulerPointerUp}
       onPointerLeave={handleRulerPointerUp}
     >
-      {/* Cabecera minimalista del documento */}
-      <div className="panel-header" style={{ marginBottom: '0.65rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', flex: 1 }}>
-          <input
-            type="text"
-            className="input tab-title-input"
-            value={tab.metadata.title}
-            onChange={(e) => onUpdateMetadata({ title: e.target.value })}
-            aria-label="Título de la tablatura"
-          />
-
-          <select
-            className="select select-compact"
-            value={`${tab.metadata.timeSignature.beats}/${tab.metadata.timeSignature.beatValue}`}
-            onChange={(e) => {
-              const [b, bv] = e.target.value.split('/').map(Number);
-              onUpdateMetadata({ timeSignature: { beats: b, beatValue: bv } });
-            }}
-            aria-label="Compás"
-          >
-            <option value="3/4">3/4</option>
-            <option value="4/4">4/4</option>
-            <option value="6/8">6/8</option>
-            <option value="2/4">2/4</option>
-          </select>
-
-          <select
-            className="select select-compact"
-            value={activePreset?.id ?? 'standard'}
-            onChange={(e) => {
-              const preset = TUNING_PRESETS.find((p) => p.id === e.target.value);
-              if (preset) onUpdateMetadata({ tuning: [...preset.notes] });
-            }}
-            aria-label="Afinación"
-          >
-            {TUNING_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+      {/* Cabecera contextual ultralimpia: solo aparece cuando aporta valor */}
+      {(editMode || isMultiSelectActive) && (
+        <div className="tab-context-bar">
+          {editMode ? (
+            <>
+              <input
+                type="text"
+                className="input tab-title-input"
+                value={tab.metadata.title}
+                onChange={(e) => onUpdateMetadata({ title: e.target.value })}
+                aria-label="Título de la tablatura"
+              />
+              {primaryNote && primaryRef && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span className="badge badge-primary">
+                    C{primaryNote.string}·T{primaryNote.fret ?? '?'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-sm btn-danger"
+                    onClick={() => onDeleteNote(primaryRef.measureIndex, primaryNote.id)}
+                    title="Borrar nota (Supr)"
+                    aria-label="Borrar nota"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', width: '100%', justifyContent: 'space-between' }}>
+              <span className="badge badge-primary">
+                {selectedNoteRefs.length} notas seleccionadas (toca más notas para comparar en el diapasón)
+              </span>
+              <button
+                type="button"
+                className="btn btn-icon btn-sm"
+                onClick={onClearSelection}
+                title="Limpiar selección"
+                aria-label="Limpiar selección"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
         </div>
+      )}
 
-        {selectedNote && selectedNoteRef ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <span className="badge badge-primary">
-              C{selectedNote.string} · Traste {selectedNote.fret ?? '?'} (
-              {selectedNote.fret !== null ? `${selectedNote.noteName}${selectedNote.octave}` : '?'})
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={selectedNote.fret === null}
-              onClick={() => onPreviewNote(selectedNote)}
-              title="Escuchar nota"
-            >
-              <Volume2 size={13} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              onClick={() => onDeleteNote(selectedNoteRef.measureIndex, selectedNote.id)}
-              title="Borrar nota (Supr)"
-            >
-              <Trash2 size={13} />
-            </button>
-          </div>
-        ) : (
-          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-            Arrastra en la fila superior para marcar Loop A–B · Clic en un número para sonar o editar (0–9)
-          </span>
-        )}
-      </div>
-
-      {/* Sistemas apilados verticalmente (crecen hacia abajo, sin scroll horizontal) */}
+      {/* Sistemas verticales de 6 cuerdas */}
       <div className="tab-sheet-systems">
         {systems.map((rowMeasureIndices, sysIdx) => {
           const rowSlots = rowMeasureIndices.flatMap((measureIndex) =>
@@ -221,7 +212,6 @@ export function TabEditor({
             })),
           );
 
-          // Mantenemos ancho de columna proporcional al máximo de compases por fila para que la última fila no se estire de forma extraña
           const paddedCols = measuresPerRow * slotsPerMeasure;
           const emptyPadCount = Math.max(0, paddedCols - rowSlots.length);
 
@@ -230,23 +220,19 @@ export function TabEditor({
               <div
                 className="tab-system-grid"
                 style={{
-                  gridTemplateColumns: `32px repeat(${paddedCols}, minmax(0, 1fr))`,
+                  gridTemplateColumns: `30px repeat(${paddedCols}, minmax(0, 1fr))`,
                 }}
               >
-                {/* Fila superior del sistema: número de compás inicial + acordes + selección Loop A-B */}
-                <div
-                  className="ctab-sys-corner"
-                  title={`Sistema desde el compás ${rowMeasureIndices[0] + 1}`}
-                >
-                  {rowMeasureIndices[0] + 1}
-                </div>
+                {/* Fila superior del sistema: compás inicial + acordes + selección Loop A-B */}
+                <div className="ctab-sys-corner">{rowMeasureIndices[0] + 1}</div>
 
                 {rowSlots.map((slot) => {
                   const inLoop =
+                    loopEnabled &&
                     slot.globalSlot >= loopRange.startSlot &&
                     slot.globalSlot <= loopRange.endSlot;
-                  const isStart = slot.globalSlot === loopRange.startSlot;
-                  const isEnd = slot.globalSlot === loopRange.endSlot;
+                  const isStart = loopEnabled && slot.globalSlot === loopRange.startSlot;
+                  const isEnd = loopEnabled && slot.globalSlot === loopRange.endSlot;
                   const measure = tab.measures[slot.measureIndex];
 
                   return (
@@ -257,24 +243,29 @@ export function TabEditor({
                       }`}
                       onPointerDown={() => handleRulerPointerDown(slot.globalSlot)}
                       onPointerEnter={() => handleRulerPointerEnter(slot.globalSlot)}
-                      title="Arrastra para marcar inicio y fin del bucle A-B"
+                      title="Arrastra para marcar tramo de bucle A-B"
                     >
                       {isStart && <span className="loop-pin">A</span>}
                       {isEnd && !isStart && <span className="loop-pin">B</span>}
-                      {slot.isMeasureStart && (
-                        <input
-                          type="text"
-                          className="ctab-chord-inline"
-                          value={measure?.chord ?? ''}
-                          placeholder=""
-                          onClick={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            onUpdateMeasureChord(slot.measureIndex, e.target.value)
-                          }
-                          aria-label={`Acorde compás ${slot.measureIndex + 1}`}
-                        />
-                      )}
+                      {slot.isMeasureStart &&
+                        (editMode ? (
+                          <input
+                            type="text"
+                            className="ctab-chord-inline"
+                            value={measure?.chord ?? ''}
+                            placeholder=""
+                            onClick={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              onUpdateMeasureChord(slot.measureIndex, e.target.value)
+                            }
+                            aria-label={`Acorde compás ${slot.measureIndex + 1}`}
+                          />
+                        ) : (
+                          measure?.chord && (
+                            <span className="ctab-chord-text">{measure.chord}</span>
+                          )
+                        ))}
                     </div>
                   );
                 })}
@@ -286,7 +277,7 @@ export function TabEditor({
                   />
                 )}
 
-                {/* 6 cuerdas continuas de este sistema */}
+                {/* 6 cuerdas continuas */}
                 {STRINGS.map((stringNum) => (
                   <div key={`sys-${sysIdx}-s-${stringNum}`} style={{ display: 'contents' }}>
                     <div className="ctab-string-label">
@@ -299,32 +290,71 @@ export function TabEditor({
                         (n) =>
                           n.string === stringNum && Math.abs(n.beat - slot.beat) < 0.15,
                       );
-                      const isSelected =
-                        selectedNoteRef?.measureIndex === slot.measureIndex &&
-                        selectedNoteRef?.noteId === note?.id;
+
+                      const selIndex = note
+                        ? selectedNoteRefs.findIndex(
+                            (r) =>
+                              r.measureIndex === slot.measureIndex && r.noteId === note.id,
+                          )
+                        : -1;
+                      const isSelected = selIndex >= 0;
+                      const multiColor =
+                        isMultiSelectActive && isSelected
+                          ? MULTI_NOTE_PALETTE[selIndex % MULTI_NOTE_PALETTE.length]
+                          : null;
+
                       const isPlayingCol = playingSlot === slot.globalSlot;
+                      const isCursorCol = playingSlot === null && cursorSlot === slot.globalSlot;
                       const inLoop =
                         loopEnabled &&
                         slot.globalSlot >= loopRange.startSlot &&
                         slot.globalSlot <= loopRange.endSlot;
+
                       const editKey = note ? `${slot.measureIndex}:${note.id}` : null;
-                      const isEditingInline = editKey !== null && inlineEditKey === editKey;
+                      const isEditingInline =
+                        editMode && editKey !== null && inlineEditKey === editKey;
 
                       return (
                         <div
                           key={`cell-${stringNum}-${slot.globalSlot}`}
                           className={`ctab-cell ${slot.isMeasureEnd ? 'bar-right' : ''} ${
                             inLoop ? 'in-loop' : ''
-                          } ${isPlayingCol ? 'is-playing' : ''}`}
-                          onClick={() => {
+                          } ${isPlayingCol ? 'is-playing' : ''} ${
+                            isCursorCol ? 'is-cursor' : ''
+                          } ${editMode ? 'mode-edit' : 'mode-view'}`}
+                          onPointerDown={() => {
+                            longPressTriggeredRef.current = false;
+                            if (!editMode && note) {
+                              clearLongPress();
+                              longPressTimerRef.current = window.setTimeout(() => {
+                                longPressTriggeredRef.current = true;
+                                onToggleMultiNote(slot.measureIndex, note, slot.globalSlot);
+                              }, LONG_PRESS_MS);
+                            }
+                          }}
+                          onPointerUp={clearLongPress}
+                          onPointerLeave={clearLongPress}
+                          onPointerCancel={clearLongPress}
+                          onClick={(e) => {
+                            if (longPressTriggeredRef.current) {
+                              longPressTriggeredRef.current = false;
+                              return;
+                            }
                             if (note) {
-                              onSelectNote(slot.measureIndex, note);
+                              if (!editMode && (e.ctrlKey || e.metaKey || isMultiSelectActive)) {
+                                onToggleMultiNote(slot.measureIndex, note, slot.globalSlot);
+                              } else {
+                                onSelectSingleNote(slot.measureIndex, note, slot.globalSlot);
+                              }
+                            } else if (editMode) {
+                              onCellInsert(slot.measureIndex, stringNum, slot.beat, slot.globalSlot);
                             } else {
-                              onCellClick(slot.measureIndex, stringNum, slot.beat);
+                              // Modo Ver: clic en espacio vacío coloca la barra de inicio de reproducción
+                              onCursorSlotChange(slot.globalSlot);
                             }
                           }}
                           onDoubleClick={(e) => {
-                            if (!note || !editKey) return;
+                            if (!editMode || !note || !editKey) return;
                             e.stopPropagation();
                             setInlineEditKey(editKey);
                             setInlineValue(note.fret !== null ? String(note.fret) : '');
@@ -353,13 +383,17 @@ export function TabEditor({
                               />
                             ) : (
                               <span
-                                className={`tab-note-chip ${isSelected ? 'selected' : ''} ${
-                                  note.uncertain || note.fret === null ? 'uncertain' : ''
-                                }`}
-                                title={
-                                  note.fret !== null
-                                    ? `Cuerda ${stringNum} · Traste ${note.fret} (${note.noteName}${note.octave})`
-                                    : 'Nota incierta (?) — clic y escribe el traste (0–9)'
+                                className={`tab-note-chip ${
+                                  isSelected && !multiColor ? 'selected' : ''
+                                } ${note.uncertain || note.fret === null ? 'uncertain' : ''}`}
+                                style={
+                                  multiColor
+                                    ? {
+                                        background: multiColor.dark,
+                                        borderColor: multiColor.light,
+                                        color: multiColor.darkText,
+                                      }
+                                    : undefined
                                 }
                               >
                                 {note.fret !== null ? note.fret : '?'}
@@ -382,12 +416,14 @@ export function TabEditor({
           );
         })}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.2rem' }}>
-          <button type="button" className="btn btn-sm" onClick={onAddMeasure}>
-            <Plus size={14} />
-            Añadir compás
-          </button>
-        </div>
+        {editMode && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.25rem' }}>
+            <button type="button" className="btn btn-sm" onClick={onAddMeasure}>
+              <Plus size={14} />
+              Añadir compás
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

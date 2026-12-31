@@ -1,20 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Guitar,
-  ScanLine,
-  FolderOpen,
-  Sun,
-  Moon,
-  BookOpen,
-  AlertCircle,
-  CheckCircle2,
-  X,
+  Menu,
   Cloud,
+  Pencil,
+  Eye,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AppView,
   GuitarStringNumber,
-  LayoutMode,
   TabDocument,
   TabNote,
   ThemeMode,
@@ -30,25 +25,35 @@ import {
   saveAllTabs,
   saveTab,
 } from './storage/tabStorage';
-import { TransportBar } from './components/TransportBar';
+import {
+  downloadLibraryFromGist,
+  loadSyncConfig,
+  mergeTabsByLatestUpdatedAt,
+  saveSyncConfig,
+  uploadLibraryToGist,
+  type GitHubSyncConfig,
+} from './storage/githubGistSync';
 import {
   TabEditor,
   type LoopSlotRange,
   type SelectedNoteRef,
 } from './components/TabEditor';
-import { InteractiveFretboard } from './components/InteractiveFretboard';
+import {
+  InteractiveFretboard,
+  type SelectedNoteItem,
+} from './components/InteractiveFretboard';
 import { TabScanner } from './components/TabScanner';
 import { LibraryPanel } from './components/LibraryPanel';
 import {
   GitHubSyncModal,
   type SyncStatusState,
 } from './components/GitHubSyncModal';
-import {
-  loadSyncConfig,
-  type GitHubSyncConfig,
-} from './storage/githubGistSync';
+import { SideDrawer } from './components/SideDrawer';
+import { BottomPlayerBar } from './components/BottomPlayerBar';
+import { FloatingToast, type ToastMessage } from './components/FloatingToast';
 
 const MAX_HISTORY = 40;
+const AUTO_SYNC_DEBOUNCE_MS = 3500;
 
 function recomputeTabNotes(tab: TabDocument): TabDocument {
   return {
@@ -82,16 +87,22 @@ export function App() {
     }
   });
   const [view, setView] = useState<AppView>('editor');
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>('auto');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [showFretboard, setShowFretboard] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 900 : true,
+  );
+
   const [tabs, setTabs] = useState<TabDocument[]>(() => createInitialSampleTabs());
   const [activeTabId, setActiveTabId] = useState<string>(() => createInitialSampleTabs()[0].id);
   const [storageBackend, setStorageBackend] = useState<'indexeddb' | 'localstorage' | 'memory'>('indexeddb');
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const [pastedImageFile, setPastedImageFile] = useState<File | null>(null);
 
-  // Sincronización privada opcional con GitHub Gists (offline-first)
+  // Sincronización privada con GitHub Gists (auto-sync con debounce)
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncConfig, setSyncConfig] = useState<GitHubSyncConfig>(() => loadSyncConfig());
+  const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatusState>(() => {
     const cfg = loadSyncConfig();
     if (cfg.token && cfg.gistId && cfg.lastSyncedAt) {
@@ -100,15 +111,16 @@ export function App() {
     return { kind: 'unconfigured', lastSyncedAt: null, errorMessage: null };
   });
 
-  // Selección y edición
-  const [selectedNoteRef, setSelectedNoteRef] = useState<SelectedNoteRef | null>(null);
+  // Selección (1 o varias notas) y cursor de reproducción
+  const [selectedNoteRefs, setSelectedNoteRefs] = useState<SelectedNoteRef[]>([]);
+  const [cursorSlot, setCursorSlot] = useState(0);
   const [undoStack, setUndoStack] = useState<TabDocument[]>([]);
   const [redoStack, setRedoStack] = useState<TabDocument[]>([]);
 
-  // Reproductor y Loop A-B por rango continuo de slots
+  // Reproductor y Loop A-B
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedPercent, setSpeedPercent] = useState(100);
-  const [loopEnabled, setLoopEnabled] = useState(true);
+  const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<LoopSlotRange>({ startSlot: 0, endSlot: 11 });
   const [playingSlot, setPlayingSlot] = useState<number | null>(null);
   const [volume, setVolume] = useState(() => audioEngine.getVolume());
@@ -116,6 +128,77 @@ export function App() {
 
   const capabilities = useMemo(() => detectBrowserCapabilities(), []);
   const lastDigitPressRef = useRef<{ digit: number; time: number } | null>(null);
+
+  // Refs para auto-sync agrupado sin cierres obsoletos
+  const latestTabsRef = useRef<TabDocument[]>(tabs);
+  const syncConfigRef = useRef<GitHubSyncConfig>(syncConfig);
+  const syncTimerRef = useRef<number | null>(null);
+  const hasPendingSyncRef = useRef(false);
+
+  useEffect(() => {
+    latestTabsRef.current = tabs;
+  }, [tabs]);
+
+  useEffect(() => {
+    syncConfigRef.current = syncConfig;
+  }, [syncConfig]);
+
+  const showToast = useCallback((text: string, type: ToastMessage['type'] = 'ok') => {
+    setToast({ id: Date.now() + Math.random(), type, text });
+  }, []);
+
+  // Dispara subida agrupada a GitHub Gist cuando hay token + gistId configurados
+  const flushAutoSync = useCallback(async () => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    if (!hasPendingSyncRef.current) return;
+
+    const cfg = syncConfigRef.current;
+    if (!cfg.token.trim() || !cfg.gistId.trim()) {
+      hasPendingSyncRef.current = false;
+      return;
+    }
+
+    hasPendingSyncRef.current = false;
+    setIsSyncing(true);
+    try {
+      const res = await uploadLibraryToGist(cfg.token, cfg.gistId, latestTabsRef.current);
+      const nextCfg: GitHubSyncConfig = { ...cfg, lastSyncedAt: res.updatedAt };
+      saveSyncConfig(nextCfg);
+      setSyncConfig(nextCfg);
+      setSyncStatus({ kind: 'synced', lastSyncedAt: res.updatedAt, errorMessage: null });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error de sincronización';
+      setSyncStatus({ kind: 'error', lastSyncedAt: cfg.lastSyncedAt, errorMessage: msg });
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
+
+  const scheduleAutoSync = useCallback(() => {
+    const cfg = syncConfigRef.current;
+    if (!cfg.token.trim() || !cfg.gistId.trim()) return;
+    hasPendingSyncRef.current = true;
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      void flushAutoSync();
+    }, AUTO_SYNC_DEBOUNCE_MS);
+  }, [flushAutoSync]);
+
+  // Subir cambios pendientes si el usuario minimiza/cambia de pestaña
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden' && hasPendingSyncRef.current) {
+        void flushAutoSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [flushAutoSync]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -126,19 +209,43 @@ export function App() {
     }
   }, [theme]);
 
+  // Carga inicial desde IndexedDB + sincronización automática silenciosa desde GitHub si está configurado
   useEffect(() => {
     let active = true;
-    void loadAllTabs().then(({ tabs: loaded, backend }) => {
+    void loadAllTabs().then(async ({ tabs: loaded, backend }) => {
       if (!active) return;
       setStorageBackend(backend);
+      let currentTabs = loaded;
       if (loaded.length > 0) {
         setTabs(loaded);
         setActiveTabId(loaded[0].id);
-        const slotsPerMeasure = Math.max(4, loaded[0].metadata.timeSignature.beats * 2);
+        const spm = Math.max(4, loaded[0].metadata.timeSignature.beats * 2);
         setLoopRange({
           startSlot: 0,
-          endSlot: Math.max(0, loaded[0].measures.length * slotsPerMeasure - 1),
+          endSlot: Math.max(0, loaded[0].measures.length * spm - 1),
         });
+      }
+
+      const cfg = loadSyncConfig();
+      if (cfg.token.trim() && cfg.gistId.trim()) {
+        setIsSyncing(true);
+        try {
+          const remote = await downloadLibraryFromGist(cfg.token, cfg.gistId);
+          if (!active) return;
+          const merged = mergeTabsByLatestUpdatedAt(currentTabs, remote.tabs);
+          setTabs(merged);
+          void saveAllTabs(merged);
+          const nextCfg: GitHubSyncConfig = { ...cfg, lastSyncedAt: remote.updatedAt };
+          saveSyncConfig(nextCfg);
+          setSyncConfig(nextCfg);
+          setSyncStatus({ kind: 'synced', lastSyncedAt: remote.updatedAt, errorMessage: null });
+        } catch (err) {
+          if (!active) return;
+          const msg = err instanceof Error ? err.message : 'No se pudo sincronizar al iniciar.';
+          setSyncStatus({ kind: 'error', lastSyncedAt: cfg.lastSyncedAt, errorMessage: msg });
+        } finally {
+          if (active) setIsSyncing(false);
+        }
       }
     });
     return () => {
@@ -159,17 +266,25 @@ export function App() {
   useEffect(() => {
     if (totalSlots <= 0) return;
     const maxSlot = totalSlots - 1;
+    setCursorSlot((c) => Math.min(c, maxSlot));
     setLoopRange((prev) => ({
       startSlot: Math.min(prev.startSlot, maxSlot),
       endSlot: Math.min(Math.max(prev.endSlot, prev.startSlot), maxSlot),
     }));
   }, [activeTab?.id, totalSlots]);
 
-  const selectedNote: TabNote | null = useMemo(() => {
-    if (!activeTab || !selectedNoteRef) return null;
-    const m = activeTab.measures[selectedNoteRef.measureIndex];
-    return m?.notes.find((n) => n.id === selectedNoteRef.noteId) ?? null;
-  }, [activeTab, selectedNoteRef]);
+  const selectedNoteItems: SelectedNoteItem[] = useMemo(() => {
+    if (!activeTab) return [];
+    const items: SelectedNoteItem[] = [];
+    for (const ref of selectedNoteRefs) {
+      const m = activeTab.measures[ref.measureIndex];
+      const n = m?.notes.find((note) => note.id === ref.noteId);
+      if (n) items.push({ measureIndex: ref.measureIndex, note: n });
+    }
+    return items;
+  }, [activeTab, selectedNoteRefs]);
+
+  const primarySelectedRef = selectedNoteRefs.length === 1 ? selectedNoteRefs[0] : null;
 
   const commitActiveTab = useCallback(
     (updater: (current: TabDocument) => TabDocument, pushHistory = true) => {
@@ -191,8 +306,9 @@ export function App() {
         void saveTab(nextDoc);
         return prevTabs.map((t) => (t.id === current.id ? nextDoc : t));
       });
+      scheduleAutoSync();
     },
-    [activeTabId],
+    [activeTabId, scheduleAutoSync],
   );
 
   const handleUndo = useCallback(() => {
@@ -202,9 +318,10 @@ export function App() {
       setRedoStack((r) => [...r.slice(-(MAX_HISTORY - 1)), activeTab]);
       setTabs((all) => all.map((t) => (t.id === previous.id ? previous : t)));
       void saveTab(previous);
+      scheduleAutoSync();
       return prev.slice(0, -1);
     });
-  }, [activeTab]);
+  }, [activeTab, scheduleAutoSync]);
 
   const handleRedo = useCallback(() => {
     setRedoStack((prev) => {
@@ -213,11 +330,12 @@ export function App() {
       setUndoStack((u) => [...u.slice(-(MAX_HISTORY - 1)), activeTab]);
       setTabs((all) => all.map((t) => (t.id === next.id ? next : t)));
       void saveTab(next);
+      scheduleAutoSync();
       return prev.slice(0, -1);
     });
-  }, [activeTab]);
+  }, [activeTab, scheduleAutoSync]);
 
-  // Motor de reproducción continuo por slot con Loop A-B exacto
+  // Motor de reproducción: empieza exactamente desde `cursorSlot` (o inicio de bucle si está fuera)
   useEffect(() => {
     if (!isPlaying || !activeTab || totalSlots === 0) {
       setPlayingSlot(null);
@@ -228,12 +346,19 @@ export function App() {
     const effectiveBpm = Math.max(20, (activeTab.metadata.bpm * speedPercent) / 100);
     const stepMs = (60_000 / effectiveBpm) * stepBeats;
 
-    const startSlot = loopEnabled ? loopRange.startSlot : 0;
-    const endSlot = loopEnabled
+    const loopStart = loopEnabled ? loopRange.startSlot : 0;
+    const loopEnd = loopEnabled
       ? Math.min(loopRange.endSlot, totalSlots - 1)
       : totalSlots - 1;
 
-    let currentSlot = startSlot;
+    let currentSlot = cursorSlot;
+    if (loopEnabled) {
+      if (currentSlot < loopStart || currentSlot > loopEnd) {
+        currentSlot = loopStart;
+      }
+    } else if (currentSlot >= totalSlots - 1) {
+      currentSlot = 0;
+    }
 
     const tick = () => {
       const measureIdx = Math.floor(currentSlot / slotsPerMeasure);
@@ -246,6 +371,7 @@ export function App() {
       }
 
       setPlayingSlot(currentSlot);
+      setCursorSlot(currentSlot);
 
       const notesAtSlot = measure.notes.filter(
         (n) => n.fret !== null && Math.abs(n.beat - beat) < 0.12,
@@ -258,9 +384,9 @@ export function App() {
       }
 
       currentSlot += 1;
-      if (currentSlot > endSlot) {
+      if (currentSlot > loopEnd) {
         if (loopEnabled) {
-          currentSlot = startSlot;
+          currentSlot = loopStart;
         } else {
           setIsPlaying(false);
         }
@@ -270,6 +396,8 @@ export function App() {
     tick();
     const timer = window.setInterval(tick, stepMs);
     return () => window.clearInterval(timer);
+    // cursorSlot intencionalmente leído solo al iniciar reproducción
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     isPlaying,
     activeTab,
@@ -281,17 +409,51 @@ export function App() {
     totalSlots,
   ]);
 
-  const handleSelectNote = (measureIndex: number, note: TabNote) => {
-    setSelectedNoteRef({ measureIndex, noteId: note.id });
+  const handleSelectSingleNote = (
+    measureIndex: number,
+    note: TabNote,
+    globalSlot: number,
+  ) => {
+    setSelectedNoteRefs([{ measureIndex, noteId: note.id }]);
+    setCursorSlot(globalSlot);
     if (note.fret !== null && activeTab) {
       audioEngine.playPosition(note.string, note.fret, activeTab.metadata.tuning, 1.3);
     }
   };
 
-  const handleCellClick = (
+  const handleToggleMultiNote = (
+    measureIndex: number,
+    note: TabNote,
+    globalSlot: number,
+  ) => {
+    setCursorSlot(globalSlot);
+    setSelectedNoteRefs((prev) => {
+      const exists = prev.some(
+        (r) => r.measureIndex === measureIndex && r.noteId === note.id,
+      );
+      if (exists) {
+        return prev.filter(
+          (r) => !(r.measureIndex === measureIndex && r.noteId === note.id),
+        );
+      }
+      if (prev.length >= 6) {
+        showToast('Máximo 6 notas simultáneas en el diapasón.', 'info');
+        return prev;
+      }
+      return [...prev, { measureIndex, noteId: note.id }];
+    });
+    // Abrir diapasón automáticamente al activar selección múltiple para ver los colores
+    setShowFretboard(true);
+    if (note.fret !== null && activeTab) {
+      audioEngine.playPosition(note.string, note.fret, activeTab.metadata.tuning, 1.2);
+    }
+  };
+
+  const handleCellInsert = (
     measureIndex: number,
     stringNumber: GuitarStringNumber,
     beat: number,
+    globalSlot: number,
   ) => {
     if (!activeTab) return;
     const newId = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -318,7 +480,8 @@ export function App() {
       ),
     }));
 
-    setSelectedNoteRef({ measureIndex, noteId: newId });
+    setSelectedNoteRefs([{ measureIndex, noteId: newId }]);
+    setCursorSlot(globalSlot);
     audioEngine.playPosition(stringNumber, 0, activeTab.metadata.tuning, 1.1);
   };
 
@@ -356,21 +519,21 @@ export function App() {
             : m,
         ),
       }));
-      setSelectedNoteRef(null);
+      setSelectedNoteRefs([]);
     },
     [commitActiveTab],
   );
 
   const handleSaveFretboardPosition = (stringNumber: GuitarStringNumber, fret: number) => {
-    if (!selectedNoteRef || !activeTab) return;
+    if (!primarySelectedRef || !activeTab) return;
     commitActiveTab((doc) => ({
       ...doc,
       measures: doc.measures.map((m, idx) => {
-        if (idx !== selectedNoteRef.measureIndex) return m;
+        if (idx !== primarySelectedRef.measureIndex) return m;
         return {
           ...m,
           notes: m.notes.map((n) =>
-            n.id === selectedNoteRef.noteId
+            n.id === primarySelectedRef.noteId
               ? { ...n, string: stringNumber, fret, uncertain: false }
               : n,
           ),
@@ -378,6 +541,7 @@ export function App() {
       }),
     }));
     audioEngine.playPosition(stringNumber, fret, activeTab.metadata.tuning, 1.3);
+    showToast(`Posición guardada: C${stringNumber} · Traste ${fret}`);
   };
 
   const handleUpdateMeasureChord = (measureIndex: number, chord: string) => {
@@ -413,7 +577,7 @@ export function App() {
     }));
   };
 
-  // Pegar captura globalmente con Ctrl+V (Win+Shift+S) desde cualquier pestaña
+  // Pegar captura globalmente con Ctrl+V (Win+Shift+S)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -462,10 +626,16 @@ export function App() {
       } else if (e.key.toLowerCase() === 'l') {
         e.preventDefault();
         setLoopEnabled((l) => !l);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedNoteRef) {
+      } else if (e.key === 'Escape' && selectedNoteRefs.length > 1) {
+        setSelectedNoteRefs([]);
+      } else if (
+        editMode &&
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        primarySelectedRef
+      ) {
         e.preventDefault();
-        handleDeleteNote(selectedNoteRef.measureIndex, selectedNoteRef.noteId);
-      } else if (/^[0-9]$/.test(e.key) && selectedNoteRef) {
+        handleDeleteNote(primarySelectedRef.measureIndex, primarySelectedRef.noteId);
+      } else if (editMode && /^[0-9]$/.test(e.key) && primarySelectedRef) {
         e.preventDefault();
         const digit = Number(e.key);
         const now = Date.now();
@@ -476,25 +646,36 @@ export function App() {
           if (combined <= 24) nextFret = combined;
         }
         lastDigitPressRef.current = { digit, time: now };
-        handleUpdateNoteFret(selectedNoteRef.measureIndex, selectedNoteRef.noteId, nextFret);
+        handleUpdateNoteFret(primarySelectedRef.measureIndex, primarySelectedRef.noteId, nextFret);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, selectedNoteRef, handleUndo, handleRedo, handleDeleteNote, handleUpdateNoteFret]);
+  }, [
+    view,
+    editMode,
+    primarySelectedRef,
+    selectedNoteRefs.length,
+    handleUndo,
+    handleRedo,
+    handleDeleteNote,
+    handleUpdateNoteFret,
+  ]);
 
   const handleExtractedTab = (doc: TabDocument, summary: string) => {
     setTabs((prev) => [doc, ...prev]);
     setActiveTabId(doc.id);
     setUndoStack([]);
     setRedoStack([]);
-    setSelectedNoteRef(null);
+    setSelectedNoteRefs([]);
+    setCursorSlot(0);
     const spm = Math.max(4, doc.metadata.timeSignature.beats * 2);
     setLoopRange({ startSlot: 0, endSlot: Math.max(0, doc.measures.length * spm - 1) });
-    setStatusBanner(summary);
     void saveTab(doc);
+    scheduleAutoSync();
     setView('editor');
+    showToast(summary, 'ok');
   };
 
   const handleCreateBlankTab = () => {
@@ -521,8 +702,11 @@ export function App() {
     setActiveTabId(blank.id);
     setUndoStack([]);
     setRedoStack([]);
-    setSelectedNoteRef(null);
+    setSelectedNoteRefs([]);
+    setCursorSlot(0);
+    setEditMode(true);
     void saveTab(blank);
+    scheduleAutoSync();
     setView('editor');
   };
 
@@ -532,11 +716,13 @@ export function App() {
       if (remaining.length === 0) return prev;
       if (activeTabId === id) {
         setActiveTabId(remaining[0].id);
-        setSelectedNoteRef(null);
+        setSelectedNoteRefs([]);
+        setCursorSlot(0);
       }
       return remaining;
     });
     void deleteTabById(id);
+    scheduleAutoSync();
   };
 
   const handleImportTabs = (incoming: TabDocument[], mode: 'merge' | 'replace') => {
@@ -552,10 +738,12 @@ export function App() {
       void saveAllTabs(next);
       if (incoming[0]) {
         setActiveTabId(incoming[0].id);
-        setSelectedNoteRef(null);
+        setSelectedNoteRefs([]);
+        setCursorSlot(0);
       }
       return next;
     });
+    scheduleAutoSync();
   };
 
   const handleApplyDownloadedTabs = (nextTabs: TabDocument[]) => {
@@ -564,7 +752,8 @@ export function App() {
     void saveAllTabs(nextTabs);
     if (!nextTabs.some((t) => t.id === activeTabId)) {
       setActiveTabId(nextTabs[0].id);
-      setSelectedNoteRef(null);
+      setSelectedNoteRefs([]);
+      setCursorSlot(0);
     }
   };
 
@@ -581,90 +770,71 @@ export function App() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    showToast('Tablatura exportada en JSON.', 'ok');
   };
 
   const showCompatNotice = !capabilities.webAudio || !capabilities.serviceWorker;
+  const headerTitle =
+    view === 'scanner'
+      ? 'Escanear captura'
+      : view === 'library'
+        ? 'Biblioteca'
+        : activeTab?.metadata.title ?? 'TabStudio';
 
   return (
-    <div className="app-shell" data-layout={layoutMode}>
-      <header className="app-header">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Guitar size={18} />
-          </span>
-          <span className="brand-title">TabStudio</span>
+    <div className="app-shell">
+      {/* Cabecera minimalista de 1 sola fila */}
+      <header className="minimal-header">
+        <button
+          type="button"
+          className="btn btn-icon btn-ghost"
+          onClick={() => setDrawerOpen(true)}
+          title="Abrir menú"
+          aria-label="Abrir menú principal"
+        >
+          <Menu size={20} />
+        </button>
+
+        <div className="minimal-header-title" title={headerTitle}>
+          {headerTitle}
         </div>
 
-        <nav className="nav-tabs" aria-label="Vistas principales">
-          <button
-            type="button"
-            className={`nav-tab ${view === 'editor' ? 'active' : ''}`}
-            onClick={() => setView('editor')}
-          >
-            <Guitar size={15} />
-            Tablatura
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${view === 'scanner' ? 'active' : ''}`}
-            onClick={() => {
-              setIsPlaying(false);
-              setView('scanner');
-            }}
-          >
-            <ScanLine size={15} />
-            Escanear
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${view === 'library' ? 'active' : ''}`}
-            onClick={() => {
-              setIsPlaying(false);
-              setView('library');
-            }}
-          >
-            <FolderOpen size={15} />
-            Biblioteca ({tabs.length})
-          </button>
-        </nav>
-
-        <div className="header-actions">
-          <button
-            type="button"
-            className="btn btn-sm sync-header-btn"
-            onClick={() => setSyncModalOpen(true)}
-            title={
-              syncStatus.kind === 'synced' && syncStatus.lastSyncedAt
-                ? `Sincronizado con GitHub (${new Date(syncStatus.lastSyncedAt).toLocaleString()})`
-                : syncStatus.kind === 'error'
-                  ? `Error de sincronización: ${syncStatus.errorMessage ?? ''}`
-                  : 'Sincronizar biblioteca con GitHub Gists'
-            }
-          >
-            <Cloud size={14} />
-            <span>Sincronizar</span>
-            <span className={`sync-dot ${syncStatus.kind}`} aria-hidden="true" />
-          </button>
-
+        <div className="minimal-header-right">
           {view === 'editor' && (
             <button
               type="button"
-              className={`btn btn-sm ${layoutMode === 'stand' ? 'btn-primary' : ''}`}
-              onClick={() => setLayoutMode((m) => (m === 'auto' ? 'stand' : 'auto'))}
-              title="Vista de atril digital"
+              className={`btn btn-icon btn-sm ${editMode ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => {
+                setEditMode((m) => {
+                  const next = !m;
+                  if (next) setSelectedNoteRefs((refs) => refs.slice(0, 1));
+                  return next;
+                });
+              }}
+              title={editMode ? 'Cambiar a modo Ver' : 'Cambiar a modo Editar'}
+              aria-label={editMode ? 'Modo Editar activo, cambiar a Ver' : 'Modo Ver activo, cambiar a Editar'}
             >
-              <BookOpen size={14} />
-              Atril
+              {editMode ? <Pencil size={16} /> : <Eye size={17} />}
             </button>
           )}
+
           <button
             type="button"
-            className="btn btn-icon btn-sm"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            title={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
-            aria-label="Cambiar tema"
+            className="btn btn-icon btn-ghost btn-sm sync-icon-btn"
+            onClick={() => setSyncModalOpen(true)}
+            title={
+              isSyncing
+                ? 'Sincronizando cambios con GitHub...'
+                : syncStatus.kind === 'synced' && syncStatus.lastSyncedAt
+                  ? `Sincronizado (${new Date(syncStatus.lastSyncedAt).toLocaleString()})`
+                  : syncStatus.kind === 'error'
+                    ? `Error: ${syncStatus.errorMessage ?? ''}`
+                    : 'Configurar sincronización con GitHub'
+            }
+            aria-label="Sincronización con GitHub"
           >
-            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            {isSyncing ? <RefreshCw size={16} className="spin" /> : <Cloud size={17} />}
+            <span className={`sync-dot-mini ${isSyncing ? 'syncing' : syncStatus.kind}`} />
           </button>
         </div>
       </header>
@@ -681,80 +851,43 @@ export function App() {
         </div>
       )}
 
-      <main className="app-main">
-        {statusBanner && view === 'editor' && (
-          <div className="status-toast" role="status">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <CheckCircle2 size={16} style={{ color: 'var(--accent-same)' }} />
-              <span>{statusBanner}</span>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setStatusBanner(null)}
-              aria-label="Cerrar aviso"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        )}
-
+      <main className={`app-main ${view === 'editor' ? 'has-bottom-player' : ''}`}>
         {view === 'editor' && activeTab && (
           <div className="editor-workspace">
-            <TransportBar
-              isPlaying={isPlaying}
-              onTogglePlay={() => setIsPlaying((p) => !p)}
-              bpm={activeTab.metadata.bpm}
-              onBpmChange={(bpm) => handleUpdateMetadata({ bpm })}
-              speedPercent={speedPercent}
-              onSpeedChange={setSpeedPercent}
-              loopEnabled={loopEnabled}
-              onToggleLoop={() => setLoopEnabled((l) => !l)}
-              volume={volume}
-              onVolumeChange={(v) => {
-                setVolume(v);
-                audioEngine.setVolume(v);
-              }}
-              timbre={timbre}
-              onTimbreChange={(t) => {
-                setTimbre(t);
-                audioEngine.setTimbre(t);
-              }}
-              audioSupported={capabilities.webAudio}
-              canUndo={undoStack.length > 0}
-              canRedo={redoStack.length > 0}
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-              onExportJson={handleExportCurrent}
-            />
-
             <TabEditor
               tab={activeTab}
-              selectedNoteRef={selectedNoteRef}
+              editMode={editMode}
+              selectedNoteRefs={selectedNoteRefs}
+              cursorSlot={cursorSlot}
               playingSlot={playingSlot}
               loopEnabled={loopEnabled}
               loopRange={loopRange}
-              onLoopRangeChange={setLoopRange}
-              onSelectNote={handleSelectNote}
-              onCellClick={handleCellClick}
+              onCursorSlotChange={setCursorSlot}
+              onLoopRangeChange={(range) => {
+                setLoopRange(range);
+                if (range.endSlot > range.startSlot) {
+                  setLoopEnabled(true);
+                }
+              }}
+              onSelectSingleNote={handleSelectSingleNote}
+              onToggleMultiNote={handleToggleMultiNote}
+              onClearSelection={() => setSelectedNoteRefs([])}
+              onCellInsert={handleCellInsert}
               onUpdateNoteFret={handleUpdateNoteFret}
               onDeleteNote={handleDeleteNote}
               onUpdateMeasureChord={handleUpdateMeasureChord}
               onUpdateMetadata={handleUpdateMetadata}
               onAddMeasure={handleAddMeasure}
-              onPreviewNote={(note) => {
-                if (note.fret !== null) {
-                  audioEngine.playPosition(note.string, note.fret, activeTab.metadata.tuning, 1.3);
-                }
-              }}
             />
 
-            <InteractiveFretboard
-              tuning={activeTab.metadata.tuning}
-              selectedNote={selectedNote}
-              selectedMeasureIndex={selectedNoteRef?.measureIndex ?? null}
-              onSavePosition={handleSaveFretboardPosition}
-            />
+            {showFretboard && (
+              <InteractiveFretboard
+                tuning={activeTab.metadata.tuning}
+                selectedNotes={selectedNoteItems}
+                onSavePosition={handleSaveFretboardPosition}
+                onClearSelection={() => setSelectedNoteRefs([])}
+              />
+            )}
           </div>
         )}
 
@@ -773,7 +906,8 @@ export function App() {
             storageBackend={storageBackend}
             onSelectTab={(id) => {
               setActiveTabId(id);
-              setSelectedNoteRef(null);
+              setSelectedNoteRefs([]);
+              setCursorSlot(0);
               setUndoStack([]);
               setRedoStack([]);
               setView('editor');
@@ -786,6 +920,88 @@ export function App() {
         )}
       </main>
 
+      {/* Barra inferior fija de reproducción (solo iconos + Bottom Sheet) */}
+      {view === 'editor' && activeTab && (
+        <BottomPlayerBar
+          isPlaying={isPlaying}
+          onTogglePlay={() => setIsPlaying((p) => !p)}
+          loopEnabled={loopEnabled}
+          onToggleLoop={() => setLoopEnabled((l) => !l)}
+          showFretboard={showFretboard}
+          onToggleFretboard={() => setShowFretboard((v) => !v)}
+          editMode={editMode}
+          onToggleEditMode={() => {
+            setEditMode((m) => {
+              const next = !m;
+              if (next) setSelectedNoteRefs((refs) => refs.slice(0, 1));
+              return next;
+            });
+          }}
+          bpm={activeTab.metadata.bpm}
+          onBpmChange={(bpm) => handleUpdateMetadata({ bpm })}
+          speedPercent={speedPercent}
+          onSpeedChange={setSpeedPercent}
+          volume={volume}
+          onVolumeChange={(v) => {
+            setVolume(v);
+            audioEngine.setVolume(v);
+          }}
+          timbre={timbre}
+          onTimbreChange={(t) => {
+            setTimbre(t);
+            audioEngine.setTimbre(t);
+          }}
+          audioSupported={capabilities.webAudio}
+          timeSignature={activeTab.metadata.timeSignature}
+          onTimeSignatureChange={(timeSignature) => handleUpdateMetadata({ timeSignature })}
+          tuning={activeTab.metadata.tuning}
+          onTuningChange={(tuning) => handleUpdateMetadata({ tuning })}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onExportJson={handleExportCurrent}
+          onOpenSync={() => setSyncModalOpen(true)}
+        />
+      )}
+
+      {/* Menú lateral hamburguesa (Drawer) */}
+      <SideDrawer
+        open={drawerOpen}
+        tabs={tabs}
+        activeTabId={activeTabId}
+        currentView={view}
+        theme={theme}
+        syncStatus={syncStatus}
+        isSyncing={isSyncing}
+        onClose={() => setDrawerOpen(false)}
+        onSelectTab={(id) => {
+          setIsPlaying(false);
+          setActiveTabId(id);
+          setSelectedNoteRefs([]);
+          setCursorSlot(0);
+          setUndoStack([]);
+          setRedoStack([]);
+          setView('editor');
+        }}
+        onDeleteTab={handleDeleteTab}
+        onOpenScanner={() => {
+          setIsPlaying(false);
+          setView('scanner');
+        }}
+        onCreateBlankTab={() => {
+          setIsPlaying(false);
+          handleCreateBlankTab();
+        }}
+        onOpenLibrary={() => {
+          setIsPlaying(false);
+          setView('library');
+        }}
+        onOpenSync={() => setSyncModalOpen(true)}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+      />
+
+      {/* Modal de Sincronización con GitHub */}
       {syncModalOpen && (
         <GitHubSyncModal
           config={syncConfig}
@@ -797,6 +1013,9 @@ export function App() {
           onClose={() => setSyncModalOpen(false)}
         />
       )}
+
+      {/* Toast flotante descartable con swipe */}
+      <FloatingToast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }
