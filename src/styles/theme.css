@@ -1448,3 +1448,210 @@ textarea {
 .ctab-pad-string {
   background: transparent;
 }
+
+/* === Responsividad dedicada para teléfono (sin alterar lógica) === */
+.app-shell {
+  overflow-x: clip;
+}
+
+@media (max-width: 767px) {
+  .app-header {
+    gap: 0.5rem;
+    padding: 0.5rem 0.7rem;
+  }
+
+  .brand-title {
+    font-size: 0.98rem;
+  }
+
+  .header-actions {
+    gap: 0.35rem;
+  }
+
+  .app-main {
+    padding: 0.6rem 0.55rem calc(1.8rem + env(safe-area-inset-bottom, 0px));
+    gap: 0.7rem;
+  }
+
+  .panel {
+    padding: 0.7rem 0.65rem;
+    border-radius: 10px;
+  }
+
+  .panel-header {
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+  }
+
+  /* Barra de transporte compacta y táctil */
+  .compact-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.55rem;
+    padding: 0.65rem;
+  }
+
+  .transport-group {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.45rem;
+  }
+
+  .transport-group:first-child .btn {
+    flex: 1;
+  }
+
+  .slider-field {
+    flex: 1 1 45%;
+    justify-content: space-between;
+    font-size: 0.78rem;
+  }
+
+  .slider-field input[type='range'] {
+    width: 100%;
+    max-width: 120px;
+    min-height: 28px;
+  }
+
+  /* Título y controles del editor */
+  .tab-title-input {
+    max-width: 100%;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  /* Tablatura vertical sin desborde en pantallas angostas */
+  .tab-sheet-systems {
+    gap: 0.8rem;
+  }
+
+  .ctab-sys-corner {
+    height: 26px;
+    font-size: 0.68rem;
+  }
+
+  .ctab-ruler-cell {
+    height: 26px;
+  }
+
+  .ctab-string-label,
+  .ctab-cell {
+    height: 34px;
+  }
+
+  .ctab-string-label {
+    font-size: 0.74rem;
+  }
+
+  .ctab-cell .tab-note-chip {
+    min-width: 19px;
+    height: 22px;
+    padding: 0 2px;
+    font-size: 0.74rem;
+    border-radius: 4px;
+  }
+
+  .ctab-inline-input {
+    width: 24px;
+    height: 22px;
+    font-size: 0.76rem;
+  }
+
+  .ctab-chord-inline {
+    width: 28px;
+    font-size: 0.72rem;
+  }
+
+  /* Diapasón táctil */
+  .fretboard-board {
+    min-width: 600px;
+    padding: 0.55rem 0.35rem 0.45rem;
+  }
+
+  .fret-string-row {
+    height: 44px;
+  }
+
+  .fret-marker {
+    min-width: 30px;
+    height: 30px;
+    font-size: 0.74rem;
+  }
+
+  .positions-lists {
+    grid-template-columns: 1fr;
+    gap: 0.55rem;
+  }
+
+  .position-pill {
+    min-height: 38px;
+    padding: 0.35rem 0.65rem;
+    font-size: 0.8rem;
+  }
+
+  /* Escáner y modal de recorte en pantalla completa táctil */
+  .scanner-dropzone {
+    min-height: 240px;
+    padding: 1.4rem 0.9rem;
+  }
+
+  .scanner-dropzone .btn {
+    width: 100%;
+  }
+
+  .scanner-preview-frame {
+    max-height: 46vh;
+    padding: 0.45rem;
+  }
+
+  .crop-modal-shell {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+
+  .crop-modal-body {
+    padding: 0.75rem;
+  }
+
+  .crop-stage-img {
+    max-height: 62dvh;
+  }
+
+  .crop-handle.corner {
+    width: 32px;
+    height: 32px;
+  }
+
+  .crop-handle.nw { top: -16px; left: -16px; }
+  .crop-handle.ne { top: -16px; right: -16px; }
+  .crop-handle.sw { bottom: -16px; left: -16px; }
+  .crop-handle.se { bottom: -16px; right: -16px; }
+
+  .crop-modal-footer {
+    padding: 0.75rem 0.85rem calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .crop-modal-footer .btn {
+    flex: 1;
+    min-height: 46px;
+  }
+
+  /* Biblioteca en 1 columna cómoda */
+  .library-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 400px) {
+  .ctab-cell .tab-note-chip {
+    min-width: 17px;
+    height: 20px;
+    font-size: 0.68rem;
+  }
+
+  .nav-tab {
+    font-size: 0.78rem;
+    gap: 0.25rem;
+    padding: 0.4rem 0.35rem;
+  }
+}
